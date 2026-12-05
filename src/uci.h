@@ -1,0 +1,37 @@
+#pragma once
+#include "search.h"
+#include <iosfwd>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace ce {
+
+struct UCIEngine {
+    static constexpr const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+    Search search;
+    Position pos;
+
+    UCIEngine();
+    ~UCIEngine();
+
+    void run();
+    void handle_command(const std::string& cmd);
+
+    void parse_position(std::istringstream& iss);
+
+private:
+    bool running = false;
+    std::thread search_thread;
+    std::mutex out_mutex;
+
+    void send(const std::string& text);
+    void stop_search();
+    void set_root(const std::string& fen);
+    void apply_moves(std::istringstream& iss);
+    void parse_go(std::istringstream& iss);
+    void emit_info(const SearchResult& r);
+};
+
+} // namespace ce

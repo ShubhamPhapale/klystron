@@ -1,6 +1,9 @@
 #include "attacks.h"
 #include "board.h"
 #include "movegen.h"
+#include "eval.h"
+#include "search.h"
+#include "uci.h"
 #include <iostream>
 #include <string>
 #include <sstream>
@@ -195,6 +198,22 @@ TEST(test_perft_position4) {
     ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)9467);
 }
 
+// ===== Evaluation Tests =====
+
+TEST(test_eval_material) {
+    Position pos;
+    pos.set_fen("4k3/8/8/8/8/8/8/4K2Q w - - 0 1");
+    int score = Evaluator::evaluate(pos);
+    ASSERT_TRUE(score > 500);
+}
+
+TEST(test_eval_symmetry) {
+    Position pos;
+    pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    int score = Evaluator::evaluate(pos);
+    ASSERT_TRUE(score > -20 && score < 30);
+}
+
 // ===== Zobrist Tests =====
 
 TEST(test_zobrist_consistency) {
@@ -357,6 +376,56 @@ TEST(test_slider_attacks_match_ray_walk) {
     }
 }
 
+// ===== Position invariants =====
+
+static const char* const VARIED_FENS[] = {
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+    "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+    "rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3",
+    "8/5pk1/6p1/3b3p/3P1K1P/4B1P1/5P2/8 b - - 0 45",
+    "4k3/P6p/8/8/8/8/p6P/4K3 w - - 0 1",
+};
+
+// Same position with colors swapped and the board flipped.
+static Position mirrored(const Position& p) {
+    Position m;
+    for (int s = 0; s < 64; s++) m.set_piece(s ^ 56, flip_color(p.get_piece(s)));
+    m.side_to_move = opposite(p.side_to_move);
+    m.compute_zobrist();
+    return m;
+}
+
+// Walk the whole tree to `depth`, checking every incremental field.
+static void check_tree(Position& pos, int depth) {
+    Position ref = pos;
+    ref.compute_zobrist();
+    ASSERT_EQ(pos.zobrist_hash, ref.zobrist_hash);
+    const Position m = mirrored(pos);
+    ASSERT_EQ(Evaluator::evaluate(pos), Evaluator::evaluate(m));
+    if (depth == 0) return;
+    const std::string fen = pos.to_fen();
+    MoveList ml;
+    MoveGen::generate_legal(pos, ml);
+    for (int i = 0; i < ml.size(); i++) {
+        const Undo u = pos.make_move(ml[i]);
+        check_tree(pos, depth - 1);
+        pos.unmake_move(ml[i], u);
+        ASSERT_EQ(pos.to_fen(), fen);
+        ASSERT_EQ(pos.zobrist_hash, ref.zobrist_hash);
+    }
+}
+
+// Hash, unmake and eval symmetry over castling, EP, captures and promotions.
+TEST(test_tree_invariants) {
+    for (const char* fen : VARIED_FENS) {
+        Position pos;
+        ASSERT_TRUE(pos.set_fen(fen));
+        check_tree(pos, 2);
+    }
+}
+
 // EP only changes the hash when a capture is possible.
 TEST(test_ep_hash_only_if_capturable) {
     Position a, b;
@@ -403,6 +472,10 @@ int main() {
     RUN_TEST(test_perft_position3);
     RUN_TEST(test_perft_position4);
 
+    std::cout << "\nEvaluation:\n";
+    RUN_TEST(test_eval_material);
+    RUN_TEST(test_eval_symmetry);
+
     std::cout << "\nBoard (insufficient material):\n";
     RUN_TEST(test_board_same_color_bishop);
 
@@ -424,6 +497,7 @@ int main() {
 
     std::cout << "\nAttack tables + position invariants:\n";
     RUN_TEST(test_slider_attacks_match_ray_walk);
+    RUN_TEST(test_tree_invariants);
     RUN_TEST(test_ep_hash_only_if_capturable);
     RUN_TEST(test_fen_sanitizing);
 

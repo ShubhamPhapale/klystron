@@ -15,12 +15,18 @@ set(CMAKE_CXX_FLAGS_RELEASE "-DNDEBUG")
 # UBSan only: ASan deadlocks at startup on macOS.
 option(WITH_SANITIZER "Build with UndefinedBehaviorSanitizer" OFF)
 
+find_package(Threads REQUIRED)
+
 # Everything but main(), shared with the tests.
 add_library(klystron_core STATIC
     src/board.cpp
+    src/eval.cpp
     src/movegen.cpp
+    src/search.cpp
+    src/uci.cpp
 )
 target_include_directories(klystron_core PUBLIC src)
+target_link_libraries(klystron_core PUBLIC Threads::Threads)
 target_compile_options(klystron_core PUBLIC -Wall -Wextra -Wshadow)
 if(WITH_SANITIZER)
     target_compile_options(klystron_core PUBLIC -O1 -g -fno-omit-frame-pointer
