@@ -1,0 +1,434 @@
+#include "attacks.h"
+#include "board.h"
+#include "movegen.h"
+#include <iostream>
+#include <string>
+#include <sstream>
+#include <chrono>
+#include <cstdlib>
+#include <memory>
+#include <stdexcept>
+#include <thread>
+
+using namespace ce;
+
+static int tests_passed = 0;
+static int tests_failed = 0;
+
+#define TEST(name) void name()
+#define RUN_TEST(name) do { \
+    std::cout << "  " #name "... "; \
+    try { name(); std::cout << "PASS\n"; tests_passed++; } \
+    catch (const std::exception& e) { std::cout << "FAIL: " << e.what() << "\n"; tests_failed++; } \
+    catch (...) { std::cout << "FAIL (unknown)\n"; tests_failed++; } \
+} while(0)
+
+#define ASSERT_EQ(a, b) do { \
+    auto _a = (a); auto _b = (b); \
+    if (!(_a == _b)) { \
+        std::ostringstream _oss; \
+        _oss << "ASSERT_EQ failed: " << #a << " != " << #b; \
+        throw std::runtime_error(_oss.str()); \
+    } \
+} while(0)
+
+#define ASSERT_FALSE(x) do { \
+    if (x) { \
+        std::ostringstream _oss; \
+        _oss << "ASSERT_FALSE failed: " << #x; \
+        throw std::runtime_error(_oss.str()); \
+    } \
+} while(0)
+#define ASSERT_TRUE(x) do { \
+    if (!(x)) { \
+        std::string msg = std::string("ASSERT_TRUE failed: ") + #x; \
+        throw std::runtime_error(msg); \
+    } \
+} while(0)
+
+// ===== Board Tests =====
+
+TEST(test_fen_parse_startpos) {
+    Position pos;
+    bool ok = pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(pos.side_to_move, WHITE);
+    ASSERT_EQ(pos.castling, ALL_CASTLE);
+    ASSERT_EQ(pos.get_piece(SQ_E1), WHITE_KING);
+    ASSERT_EQ(pos.get_piece(SQ_E8), BLACK_KING);
+    ASSERT_EQ(pos.get_piece(SQ_A1), WHITE_ROOK);
+    ASSERT_EQ(pos.get_piece(SQ_H8), BLACK_ROOK);
+    ASSERT_EQ(pos.get_piece(SQ_E2), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_E7), BLACK_PAWN);
+}
+
+TEST(test_fen_roundtrip) {
+    const char* fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 1 2",
+        "rnbqk2r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        "4k3/8/8/8/8/8/8/4K2R w - - 0 1",
+    };
+    for (auto fen : fens) {
+        Position pos;
+        pos.set_fen(fen);
+        std::string out = pos.to_fen();
+        ASSERT_EQ(out, std::string(fen));
+    }
+}
+
+TEST(test_make_unmake) {
+    Position pos;
+    pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+
+    Move m = Move::dbl(SQ_E2, SQ_E4);
+    Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_E4), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_E2), NONE);
+    ASSERT_EQ(pos.side_to_move, BLACK);
+    ASSERT_EQ(pos.ep_square, SQ_E3);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.get_piece(SQ_E2), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_E4), NONE);
+    ASSERT_EQ(pos.side_to_move, WHITE);
+    ASSERT_EQ(pos.ep_square, NO_SQ);
+}
+
+TEST(test_make_unmake_capture) {
+    Position pos;
+    pos.set_fen("rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2");
+
+    Move m = Move::capture(SQ_E4, SQ_D5);
+    Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_D5), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_E4), NONE);
+    ASSERT_EQ(u.captured, BLACK_PAWN);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.get_piece(SQ_E4), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_D5), BLACK_PAWN);
+}
+
+TEST(test_castling) {
+    Position pos;
+    pos.set_fen("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1");
+
+    Move m = Move::castle(SQ_E1, SQ_G1);
+    Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_G1), WHITE_KING);
+    ASSERT_EQ(pos.get_piece(SQ_F1), WHITE_ROOK);
+    ASSERT_EQ(pos.get_piece(SQ_E1), NONE);
+    ASSERT_EQ(pos.get_piece(SQ_H1), NONE);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.get_piece(SQ_E1), WHITE_KING);
+    ASSERT_EQ(pos.get_piece(SQ_H1), WHITE_ROOK);
+}
+
+TEST(test_promotion) {
+    Position pos;
+    pos.set_fen("8/P7/8/8/8/8/8/K6k w - - 0 1");
+
+    Move m = Move::promo(SQ_A7, SQ_A8, QUEEN);
+    Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_A8), WHITE_QUEEN);
+    ASSERT_EQ(pos.get_piece(SQ_A7), NONE);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.get_piece(SQ_A7), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_A8), NONE);
+}
+
+TEST(test_en_passant) {
+    Position pos;
+    pos.set_fen("8/8/8/3pP3/8/8/8/4K2k w - d6 0 1");
+
+    Move m = Move::ep(SQ_E5, SQ_D6);
+    Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_D6), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_D5), NONE);
+    ASSERT_EQ(u.captured, BLACK_PAWN);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.get_piece(SQ_E5), WHITE_PAWN);
+    ASSERT_EQ(pos.get_piece(SQ_D5), BLACK_PAWN);
+}
+
+// ===== Move Generation Tests (Perft) =====
+
+TEST(test_perft_startpos) {
+    Position pos;
+    pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+
+    ASSERT_EQ(MoveGen::perft(pos, 1), (uint64_t)20);
+    ASSERT_EQ(MoveGen::perft(pos, 2), (uint64_t)400);
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)8902);
+    ASSERT_EQ(MoveGen::perft(pos, 4), (uint64_t)197281);
+}
+
+TEST(test_perft_kiwipete) {
+    Position pos;
+    pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+
+    ASSERT_EQ(MoveGen::perft(pos, 1), (uint64_t)48);
+    ASSERT_EQ(MoveGen::perft(pos, 2), (uint64_t)2039);
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)97862);
+}
+
+TEST(test_perft_position3) {
+    Position pos;
+    pos.set_fen("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1");
+
+    ASSERT_EQ(MoveGen::perft(pos, 1), (uint64_t)14);
+    ASSERT_EQ(MoveGen::perft(pos, 2), (uint64_t)191);
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)2812);
+    ASSERT_EQ(MoveGen::perft(pos, 4), (uint64_t)43238);
+}
+
+TEST(test_perft_position4) {
+    Position pos;
+    pos.set_fen("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1");
+
+    ASSERT_EQ(MoveGen::perft(pos, 1), (uint64_t)6);
+    ASSERT_EQ(MoveGen::perft(pos, 2), (uint64_t)264);
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)9467);
+}
+
+// ===== Zobrist Tests =====
+
+TEST(test_zobrist_consistency) {
+    Position pos1, pos2;
+    pos1.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    pos2.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    ASSERT_EQ(pos1.zobrist_hash, pos2.zobrist_hash);
+}
+
+TEST(test_zobrist_changes_on_move) {
+    Position pos;
+    pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+    Bitboard h1 = pos.zobrist_hash;
+
+    Move m = Move::dbl(SQ_E2, SQ_E4);
+    Undo u = pos.make_move(m);
+    ASSERT_TRUE(pos.zobrist_hash != h1);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.zobrist_hash, h1);
+}
+
+// The incremental hash equals one computed from the resulting FEN.
+TEST(test_zobrist_incremental_matches_fen) {
+    struct Case { const char* fen; Move m; };
+    Case cases[] = {
+        {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", Move::dbl(SQ_E2, SQ_E4)},
+        {"rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2", Move::capture(SQ_E4, SQ_D5)},
+        {"rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1", Move::quiet(SQ_F6, SQ_E4)},
+        {"rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 3", Move::ep(SQ_E5, SQ_D6)},
+    };
+    for (auto& c : cases) {
+        Position pos;
+        ASSERT_TRUE(pos.set_fen(c.fen));
+        Undo u = pos.make_move(c.m);
+        std::string fen_after = pos.to_fen();
+        Position ref;
+        ASSERT_TRUE(ref.set_fen(fen_after));
+        ASSERT_EQ(pos.zobrist_hash, ref.zobrist_hash);
+        pos.unmake_move(c.m, u);
+    }
+}
+
+// KB v KB is only a dead draw when the bishops share a color.
+TEST(test_board_same_color_bishop) {
+    Position pos_same;
+    ASSERT_TRUE(pos_same.set_fen("7k/8/5b2/8/8/8/3B4/K7 w - - 0 1"));
+    ASSERT_TRUE(pos_same.is_insufficient_material());
+    Position pos_opp;
+    ASSERT_TRUE(pos_opp.set_fen("7k/8/5b2/8/8/8/2B5/K7 w - - 0 1"));
+    ASSERT_TRUE(!pos_opp.is_insufficient_material());
+}
+
+// Quiescence has to see quiet promotions.
+TEST(test_movegen_quiet_promo) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("7k/P7/8/8/8/8/8/4K3 w - - 0 1"));
+    MoveList ml;
+    MoveGen::generate_captures(pos, ml);
+    bool found_promo = false;
+    for (int i = 0; i < ml.size(); i++) {
+        if (ml[i].is_promo() && ml[i].from() == SQ_A7 && ml[i].to() == SQ_A8) {
+            found_promo = true; break;
+        }
+    }
+    ASSERT_TRUE(found_promo);
+}
+
+TEST(test_movegen_ep_captures) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 0 2"));
+    MoveList caps;
+    MoveGen::generate_captures(pos, caps);
+    bool found_ep = false;
+    for (int i = 0; i < caps.size(); i++) {
+        if (caps[i].is_ep() && caps[i].from() == SQ_E5 && caps[i].to() == SQ_D6) {
+            found_ep = true; break;
+        }
+    }
+    ASSERT_TRUE(found_ep);
+}
+
+TEST(test_is_repetition) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+    pos.record_hash();
+    const char* moves[] = {"g1f3", "g8f6", "f3g1", "f6g8"};
+    for (int i = 0; i < 4; i++) {
+        MoveList ml;
+        MoveGen::generate_legal(pos, ml);
+        for (int j = 0; j < ml.size(); j++) {
+            if (ml[j].to_uci() == moves[i]) {
+                Undo u = pos.make_move(ml[j]); (void)u;
+                pos.record_hash();
+                break;
+            }
+        }
+    }
+    ASSERT_TRUE(pos.is_repetition());
+}
+
+// Going back to the position after a2a3 is not a repetition of the start.
+TEST(test_is_repetition_irreversible) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+    pos.record_hash();
+    const char* moves[] = {"a2a3", "g1f3", "g8f6", "f3g1", "f6g8"};
+    for (int i = 0; i < 5; i++) {
+        MoveList ml;
+        MoveGen::generate_legal(pos, ml);
+        for (int j = 0; j < ml.size(); j++) {
+            if (ml[j].to_uci() == moves[i]) {
+                Undo u = pos.make_move(ml[j]); (void)u;
+                pos.record_hash();
+                break;
+            }
+        }
+    }
+    ASSERT_FALSE(pos.is_repetition());
+}
+
+// Every rank must add up to eight squares.
+TEST(test_fen_rank_width) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("4k3/8/8/8/8/8/4K3/8 w - - 0 1"));
+    ASSERT_FALSE(pos.set_fen("4k3/7/8/8/8/8/4K3/8 w - - 0 1"));
+    ASSERT_FALSE(pos.set_fen("4k3/8/8/8/8/8/4K3/85 w - - 0 1"));
+    ASSERT_FALSE(pos.set_fen("4k3/8/8/8/8/8/4K3/7 w - - 0 1"));
+    ASSERT_FALSE(pos.set_fen("4k3/8/8/8/8/8/4K3/81 w - - 0 1"));
+}
+
+// ===== Attack tables =====
+
+// Slow but obviously correct slider attacks.
+static Bitboard walk_rays(int s, Bitboard occ, const int (&dirs)[4][2]) {
+    Bitboard out = 0;
+    for (auto& d : dirs) {
+        int f = file_of(s) + d[0], r = rank_of(s) + d[1];
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const Bitboard b = sq_bb(sq(f, r));
+            out |= b;
+            if (occ & b) break;
+            f += d[0]; r += d[1];
+        }
+    }
+    return out;
+}
+
+TEST(test_slider_attacks_match_ray_walk) {
+    static constexpr int LINES[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    static constexpr int DIAGS[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    uint64_t x = 0x9E3779B97F4A7C15ULL;
+    auto rnd = [&x] { x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x; };
+    for (int i = 0; i < 2000; i++) {
+        const Bitboard occ = i % 2 ? rnd() : rnd() & rnd();  // dense and sparse boards
+        for (int s = 0; s < 64; s++) {
+            ASSERT_EQ(rook_attacks(s, occ), walk_rays(s, occ, LINES));
+            ASSERT_EQ(bishop_attacks(s, occ), walk_rays(s, occ, DIAGS));
+        }
+    }
+}
+
+// EP only changes the hash when a capture is possible.
+TEST(test_ep_hash_only_if_capturable) {
+    Position a, b;
+    ASSERT_TRUE(a.set_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1"));
+    ASSERT_TRUE(b.set_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"));
+    ASSERT_EQ(a.zobrist_hash, b.zobrist_hash);
+    ASSERT_TRUE(a.set_fen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1"));
+    ASSERT_TRUE(b.set_fen("4k3/8/8/8/3pP3/8/8/4K3 b - - 0 1"));
+    ASSERT_TRUE(a.zobrist_hash != b.zobrist_hash);
+}
+
+TEST(test_fen_sanitizing) {
+    Position pos;
+    // Rights without a rook at home are dropped; the rest survive.
+    ASSERT_TRUE(pos.set_fen("4k2r/8/8/8/8/8/8/R3K3 w KQkq - 0 1"));
+    ASSERT_EQ(pos.castling, (1 << CASTLE_WQ) | (1 << CASTLE_BK));
+    // EP square with no pushed pawn behind it.
+    ASSERT_TRUE(pos.set_fen("4k3/8/8/4P3/8/8/8/4K3 w - d6 0 1"));
+    ASSERT_EQ(pos.ep_square, NO_SQ);
+    // Side not to move in check, and a pawn on the last rank.
+    ASSERT_FALSE(pos.set_fen("4k3/4R3/8/8/8/8/8/4K3 w - - 0 1"));
+    ASSERT_FALSE(pos.set_fen("P3k3/8/8/8/8/8/8/4K3 w - - 0 1"));
+    // Counters that would overflow, and more pieces than a game can have.
+    ASSERT_FALSE(pos.set_fen("4k3/8/8/8/8/8/8/4K3 w - - 2147483647 1"));
+    ASSERT_FALSE(pos.set_fen("4k3/8/QQQQQQQQ/8/QQQQQQQQ/8/8/4K3 w - - 0 1"));
+}
+
+int main() {
+    std::cout << "Chess Engine Tests\n";
+    std::cout << "==================\n\n";
+
+    std::cout << "Board:\n";
+    RUN_TEST(test_fen_parse_startpos);
+    RUN_TEST(test_fen_roundtrip);
+    RUN_TEST(test_make_unmake);
+    RUN_TEST(test_make_unmake_capture);
+    RUN_TEST(test_castling);
+    RUN_TEST(test_promotion);
+    RUN_TEST(test_en_passant);
+
+    std::cout << "\nMove Generation (Perft):\n";
+    RUN_TEST(test_perft_startpos);
+    RUN_TEST(test_perft_kiwipete);
+    RUN_TEST(test_perft_position3);
+    RUN_TEST(test_perft_position4);
+
+    std::cout << "\nBoard (insufficient material):\n";
+    RUN_TEST(test_board_same_color_bishop);
+
+    std::cout << "\nMovegen (quiet promotions):\n";
+    RUN_TEST(test_movegen_quiet_promo);
+
+    std::cout << "\nMovegen (EP) + TT + Apply:\n";
+    RUN_TEST(test_movegen_ep_captures);
+
+    std::cout << "\nRepetition + FEN width:\n";
+    RUN_TEST(test_is_repetition);
+    RUN_TEST(test_is_repetition_irreversible);
+    RUN_TEST(test_fen_rank_width);
+
+    std::cout << "\nZobrist:\n";
+    RUN_TEST(test_zobrist_consistency);
+    RUN_TEST(test_zobrist_changes_on_move);
+    RUN_TEST(test_zobrist_incremental_matches_fen);
+
+    std::cout << "\nAttack tables + position invariants:\n";
+    RUN_TEST(test_slider_attacks_match_ray_walk);
+    RUN_TEST(test_ep_hash_only_if_capturable);
+    RUN_TEST(test_fen_sanitizing);
+
+    std::cout << "\n==================\n";
+    std::cout << tests_passed << " passed, " << tests_failed << " failed\n";
+
+    return tests_failed > 0 ? 1 : 0;
+}

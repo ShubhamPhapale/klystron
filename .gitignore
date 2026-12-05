@@ -1,0 +1,9 @@
+# Build artifacts
+build/
+build-san/
+
+# OS / editor / Python
+.DS_Store
+*.pyc
+__pycache__/
+

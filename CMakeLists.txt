@@ -1,0 +1,37 @@
+cmake_minimum_required(VERSION 3.24)
+project(klystron LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
+
+# -O2 is set below. -O3 hangs the search on Apple Silicon.
+set(CMAKE_CXX_FLAGS_RELEASE "-DNDEBUG")
+
+# UBSan only: ASan deadlocks at startup on macOS.
+option(WITH_SANITIZER "Build with UndefinedBehaviorSanitizer" OFF)
+
+# Everything but main(), shared with the tests.
+add_library(klystron_core STATIC
+    src/board.cpp
+    src/movegen.cpp
+)
+target_include_directories(klystron_core PUBLIC src)
+target_compile_options(klystron_core PUBLIC -Wall -Wextra -Wshadow)
+if(WITH_SANITIZER)
+    target_compile_options(klystron_core PUBLIC -O1 -g -fno-omit-frame-pointer
+                           -fsanitize=undefined -fno-sanitize-recover=undefined)
+    target_link_options(klystron_core PUBLIC -fsanitize=undefined)
+else()
+    target_compile_options(klystron_core PUBLIC -O2)
+endif()
+
+add_executable(klystron src/main.cpp)
+target_link_libraries(klystron PRIVATE klystron_core)
+
+enable_testing()
+add_subdirectory(tests)
