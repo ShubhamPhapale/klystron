@@ -1,7 +1,34 @@
 #include "search.h"
 #include <algorithm>
+#include <cstring>
 
 namespace ce {
+
+namespace {
+
+constexpr bool is_quiet(Move m) { return !m.is_tactical() && !m.is_promo(); }
+
+// History fits between the countermove and underpromotions.
+constexpr int ORDER_FIRST = 10'000'000;
+constexpr int ORDER_PROMO = 2'000'000;
+constexpr int ORDER_CAPTURE = 1'000'000;
+constexpr int ORDER_KILLER_1 = 900'000;
+constexpr int ORDER_KILLER_2 = 800'000;
+constexpr int ORDER_COUNTER = 700'000;
+constexpr int ORDER_BAD = -1'000'000;
+
+int mvv_lva(const Position& pos, Move m) {
+    const int victim = m.is_ep() ? PV_PAWN : PV[type_of(pos.get_piece(m.to()))];
+    return victim * 16 - type_of(pos.get_piece(m.from()));
+}
+
+} // namespace
+
+void Search::clear() {
+    std::memset(history, 0, sizeof(history));
+    for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
+    for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
+}
 
 int Search::elapsed_ms() const {
     return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -52,6 +79,9 @@ void Search::publish(int depth, int score, Move best) {
 }
 
 SearchResult Search::search(int depth, int soft_ms, int hard_ms) {
+    // Keep half the history. Killers belong to the old tree.
+    for (auto& side : history) for (auto& row : side) for (int& h : row) h /= 2;
+    for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     start_time = std::chrono::steady_clock::now();
     hard_time = hard_ms;
     aborted = false;
@@ -92,15 +122,15 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
 
     MoveList ml;
     MoveGen::generate(pos, ml);
-    for (int i = 0; i < ml.size(); i++)
-        if (ml[i] == first) { std::swap(ml[0], ml[i]); break; }
+    int scores[256];
+    score_moves(ml, scores, first, 0, NULL_MOVE);
 
     int best_score = -INFINITE;
     for (int i = 0; i < ml.size(); i++) {
-        const Move m = ml[i];
+        const Move m = ml.pick(i, scores);
         Undo u;
         if (!make(m, u)) continue;
-        const int score = -negamax(depth - 1, -beta, -alpha, 1);
+        const int score = -negamax(depth - 1, -beta, -alpha, 1, m);
         unmake(m, u);
         if (aborted) break;
 
@@ -115,11 +145,9 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     return best_score;
 }
 
-int Search::negamax(int depth, int alpha, int beta, int ply) {
+int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
     pv_len[ply] = 0;
     if (should_abort()) return 0;
-    nodes++;
-    seldepth = std::max(seldepth, ply + 1);
 
     if (pos.is_repetition() || pos.is_insufficient_material()) return 0;
     const bool in_check = pos.in_check();
@@ -127,17 +155,25 @@ int Search::negamax(int depth, int alpha, int beta, int ply) {
     if (pos.halfmove >= 100 && (!in_check || MoveGen::has_legal_move(pos))) return 0;
 
     if (in_check) depth++;  // check extension
-    if (depth <= 0 || ply >= MAX_PLY) return Evaluator::evaluate(pos);
+    if (depth <= 0) return quiescence(alpha, beta, ply, Q_MAX_PLY);
+    if (ply >= MAX_PLY) return Evaluator::evaluate(pos);
+    nodes++;
+    seldepth = std::max(seldepth, ply + 1);
 
     MoveList ml;
     MoveGen::generate(pos, ml);
-    int best_score = -INFINITE, moves = 0;
+    int scores[256];
+    score_moves(ml, scores, NULL_MOVE, ply, prev);
+
+    int best_score = -INFINITE, moves = 0, quiet_count = 0;
+    Move quiets[64];
     for (int i = 0; i < ml.size(); i++) {
-        const Move m = ml[i];
+        const Move m = ml.pick(i, scores);
+        const bool quiet = is_quiet(m);
         Undo u;
         if (!make(m, u)) continue;
         moves++;
-        const int score = -negamax(depth - 1, -beta, -alpha, ply + 1);
+        const int score = -negamax(depth - 1, -beta, -alpha, ply + 1, m);
         unmake(m, u);
         if (aborted) return 0;
 
@@ -145,11 +181,88 @@ int Search::negamax(int depth, int alpha, int beta, int ply) {
         if (score > alpha) {
             alpha = score;
             update_pv(ply, m);
-            if (score >= beta) break;
+            if (score >= beta) {
+                if (quiet) record_cutoff(m, quiets, quiet_count, depth, ply, prev);
+                break;
+            }
         }
+        if (quiet && quiet_count < 64) quiets[quiet_count++] = m;
     }
     if (moves == 0) return in_check ? -(MATE - ply) : 0;
     return best_score;
+}
+
+void Search::record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev) {
+    if (killers[ply][0] != best) {
+        killers[ply][1] = killers[ply][0];
+        killers[ply][0] = best;
+    }
+    if (!prev.is_null()) countermove[prev.from()][prev.to()] = best;
+
+    auto& table = history[pos.side_to_move];
+    const int bonus = std::min(16 * depth * depth + 32 * depth, 2000);
+    update_history(table[best.from()][best.to()], bonus);
+    for (int i = 0; i < tried_count; i++)
+        update_history(table[tried[i].from()][tried[i].to()], -bonus);
+}
+
+// Captures and promotions, or all moves in check.
+int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
+    pv_len[ply] = 0;
+    if (should_abort()) return 0;
+    nodes++;
+    seldepth = std::max(seldepth, ply + 1);
+    if (pos.is_insufficient_material()) return 0;
+    if (ply >= MAX_PLY || q_ply <= 0) return Evaluator::evaluate(pos);
+
+    const bool in_check = pos.in_check();
+    int best_score = -INFINITE;
+    if (!in_check) {
+        best_score = Evaluator::evaluate(pos);
+        if (best_score >= beta) return best_score;
+        alpha = std::max(alpha, best_score);
+    }
+
+    MoveList ml;
+    if (in_check) MoveGen::generate(pos, ml);
+    else MoveGen::generate_captures(pos, ml);
+    int scores[256];
+    score_moves(ml, scores, NULL_MOVE, ply, NULL_MOVE);
+
+    int moves = 0;
+    for (int i = 0; i < ml.size(); i++) {
+        const Move m = ml.pick(i, scores);
+        if (!in_check && m.is_promo() && m.promo() != QUEEN) continue;
+        Undo u;
+        if (!make(m, u)) continue;
+        moves++;
+        const int score = -quiescence(-beta, -alpha, ply + 1, q_ply - 1);
+        unmake(m, u);
+        if (aborted) return 0;
+
+        if (score > best_score) best_score = score;
+        if (score > alpha) {
+            alpha = score;
+            if (score >= beta) break;
+        }
+    }
+    if (in_check && moves == 0) return -(MATE - ply);
+    return best_score;
+}
+
+void Search::score_moves(const MoveList& ml, int scores[], Move first, int ply, Move prev) const {
+    const auto& hist = history[pos.side_to_move];
+    const Move counter = prev.is_null() ? NULL_MOVE : countermove[prev.from()][prev.to()];
+    for (int i = 0; i < ml.size(); i++) {
+        const Move m = ml[i];
+        if (m == first) scores[i] = ORDER_FIRST;
+        else if (m.is_promo()) scores[i] = m.promo() == QUEEN ? ORDER_PROMO : ORDER_BAD + PV[m.promo()];
+        else if (m.is_tactical()) scores[i] = ORDER_CAPTURE + mvv_lva(pos, m);
+        else if (m == killers[ply][0]) scores[i] = ORDER_KILLER_1;
+        else if (m == killers[ply][1]) scores[i] = ORDER_KILLER_2;
+        else if (m == counter) scores[i] = ORDER_COUNTER;
+        else scores[i] = hist[m.from()][m.to()];
+    }
 }
 
 } // namespace ce

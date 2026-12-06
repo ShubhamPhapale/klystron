@@ -453,6 +453,16 @@ TEST(test_fen_sanitizing) {
     ASSERT_FALSE(pos.set_fen("4k3/8/QQQQQQQQ/8/QQQQQQQQ/8/8/4K3 w - - 0 1"));
 }
 
+// ===== Search heuristics =====
+
+TEST(test_history_gravity_bounds) {
+    int h = 0;
+    for (int i = 0; i < 1000; i++) { Search::update_history(h, 2000); ASSERT_TRUE(h <= Search::HIST_MAX); }
+    ASSERT_TRUE(h > Search::HIST_MAX * 3 / 4);
+    for (int i = 0; i < 1000; i++) { Search::update_history(h, -2000); ASSERT_TRUE(h >= -Search::HIST_MAX); }
+    ASSERT_TRUE(h < -Search::HIST_MAX * 3 / 4);
+}
+
 int main() {
     std::cout << "Chess Engine Tests\n";
     std::cout << "==================\n\n";
@@ -500,6 +510,9 @@ int main() {
     RUN_TEST(test_tree_invariants);
     RUN_TEST(test_ep_hash_only_if_capturable);
     RUN_TEST(test_fen_sanitizing);
+
+    std::cout << "\nSearch heuristics:\n";
+    RUN_TEST(test_history_gravity_bounds);
 
     std::cout << "\n==================\n";
     std::cout << tests_passed << " passed, " << tests_failed << " failed\n";

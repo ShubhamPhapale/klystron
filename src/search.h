@@ -29,6 +29,8 @@ struct Search {
     uint64_t node_limit = 0;
 
     static constexpr int MAX_PLY = 96;
+    static constexpr int Q_MAX_PLY = 16;
+    static constexpr int HIST_MAX = 16384;
 
     // The caller clears the flag before each search, not search() itself, so a
     // stop sent right after go is not lost.
@@ -40,6 +42,21 @@ struct Search {
     SearchResult search(int depth, int soft_ms, int hard_ms);
 
     [[nodiscard]] int elapsed_ms() const;
+
+    void clear();
+
+    // Public for the tests.
+
+    Move killers[MAX_PLY + 1][2]{};
+    // [side][from][to]
+    int history[2][64][64]{};
+    // Quiet replies that refuted the opponent's [from][to].
+    Move countermove[64][64]{};
+
+    // History gravity: stays within +-HIST_MAX.
+    static void update_history(int& entry, int bonus) {
+        entry += bonus - entry * (bonus < 0 ? -bonus : bonus) / HIST_MAX;
+    }
 
 private:
     std::atomic<bool> stop_flag{false};
@@ -59,10 +76,13 @@ private:
     void unmake(Move m, const Undo& u);
 
     int root_search(int depth, int alpha, int beta, Move first, Move& best_out);
-    int negamax(int depth, int alpha, int beta, int ply);
+    int negamax(int depth, int alpha, int beta, int ply, Move prev);
+    int quiescence(int alpha, int beta, int ply, int q_ply);
 
     bool should_abort();
     void update_pv(int ply, Move m);
+    void score_moves(const MoveList& ml, int scores[], Move first, int ply, Move prev) const;
+    void record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev);
     void publish(int depth, int score, Move best);
 };
 

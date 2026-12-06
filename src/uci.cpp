@@ -7,7 +7,10 @@
 
 namespace ce {
 
-UCIEngine::UCIEngine() { set_root(START_FEN); }
+UCIEngine::UCIEngine() {
+    search.clear();
+    set_root(START_FEN);
+}
 
 UCIEngine::~UCIEngine() { stop_search(); }
 
@@ -48,6 +51,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
         search.stop();  // the worker prints bestmove
     } else if (command == "ucinewgame") {
         stop_search();
+        search.clear();
         set_root(START_FEN);
     } else if (command == "quit") {
         stop_search();
