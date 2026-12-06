@@ -3,6 +3,7 @@
 #include "movegen.h"
 #include "eval.h"
 #include "search.h"
+#include "see.h"
 #include "uci.h"
 #include <iostream>
 #include <string>
@@ -257,6 +258,78 @@ TEST(test_zobrist_incremental_matches_fen) {
     }
 }
 
+// ===== SEE Tests =====
+
+// Rxa2 wins a free pawn.
+TEST(test_see_favorable_no_recapture) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("7k/8/8/8/8/8/p7/R2K4 w - - 0 1"));
+    Move m = Move::capture(SQ_A1, SQ_A2);
+    ASSERT_EQ(see(pos, m), 100);
+}
+
+// Rxa2 Rxa2 is even.
+TEST(test_see_even_trade) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("r6k/8/8/8/8/8/r7/R2K4 w - - 0 1"));
+    Move m = Move::capture(SQ_A1, SQ_A2);
+    ASSERT_EQ(see(pos, m), 0);
+}
+
+// Rxa2 wins a pawn but loses the rook.
+TEST(test_see_unfavorable) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("7k/8/8/r7/8/8/p7/R2K4 w - - 0 1"));
+    Move m = Move::capture(SQ_A1, SQ_A2);
+    ASSERT_EQ(see(pos, m), -400);
+}
+
+// Queen minus pawn.
+TEST(test_see_promotion) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("7k/8/8/8/8/8/P7/2K5 w - - 0 1"));
+    Move m = Move::promo(SQ_A7, SQ_A8, QUEEN);
+    ASSERT_EQ(see(pos, m), 800);
+}
+
+TEST(test_see_knight_wins_queen) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("7k/8/8/8/8/q7/2N5/4K3 w - - 0 1"));
+    Move m = Move::capture(SQ_C2, SQ_A3);
+    ASSERT_EQ(see(pos, m), 900);
+}
+
+// c5xb4 is the only recapture, and it can only happen once.
+TEST(test_see_occ_mask_pawn) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("8/8/8/2p5/1p6/P7/8/4K2k w - - 0 1"));
+    Move m = Move::capture(SQ_A3, SQ_B4);
+    ASSERT_EQ(see(pos, m), 0);
+}
+
+// The pawn on e5 shuts the rook on e4 out of the exchange.
+TEST(test_see_ray_direction) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("4k3/8/4r3/4P3/4r3/8/8/4R1K1 w - - 0 1"));
+    Move m = Move::capture(SQ_E1, SQ_E6);
+    ASSERT_EQ(see(pos, m), 500);
+}
+
+// a8=Q Rxa8 loses a queen for a pawn and a promotion.
+TEST(test_see_promo_value) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("5r1k/P7/8/8/8/8/8/4K3 w - - 0 1"));
+    Move m = Move::promo(SQ_A7, SQ_A8, QUEEN);
+    ASSERT_EQ(see(pos, m), -100);
+}
+
+// Black declines Nxd8 because of cxd8=Q, so White just wins the knight.
+TEST(test_see_recapture_promotes) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("3n4/2P5/4n3/8/8/8/k7/3QK3 w - - 0 1"));
+    ASSERT_EQ(see(pos, Move::capture(SQ_D1, SQ_D8)), 320);
+}
+
 // KB v KB is only a dead draw when the bishops share a color.
 TEST(test_board_same_color_bishop) {
     Position pos_same;
@@ -485,6 +558,17 @@ int main() {
     std::cout << "\nEvaluation:\n";
     RUN_TEST(test_eval_material);
     RUN_TEST(test_eval_symmetry);
+
+    std::cout << "\nSEE (Static Exchange Evaluation):\n";
+    RUN_TEST(test_see_favorable_no_recapture);
+    RUN_TEST(test_see_even_trade);
+    RUN_TEST(test_see_unfavorable);
+    RUN_TEST(test_see_promotion);
+    RUN_TEST(test_see_knight_wins_queen);
+    RUN_TEST(test_see_occ_mask_pawn);
+    RUN_TEST(test_see_ray_direction);
+    RUN_TEST(test_see_promo_value);
+    RUN_TEST(test_see_recapture_promotes);
 
     std::cout << "\nBoard (insufficient material):\n";
     RUN_TEST(test_board_same_color_bishop);

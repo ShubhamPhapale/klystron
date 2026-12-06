@@ -23,6 +23,7 @@ add_library(klystron_core STATIC
     src/eval.cpp
     src/movegen.cpp
     src/search.cpp
+    src/see.cpp
     src/uci.cpp
 )
 target_include_directories(klystron_core PUBLIC src)

@@ -1,4 +1,5 @@
 #include "search.h"
+#include "see.h"
 #include <algorithm>
 #include <cstring>
 
@@ -8,7 +9,7 @@ namespace {
 
 constexpr bool is_quiet(Move m) { return !m.is_tactical() && !m.is_promo(); }
 
-// History fits between the countermove and underpromotions.
+// History fits between the countermove and bad captures.
 constexpr int ORDER_FIRST = 10'000'000;
 constexpr int ORDER_PROMO = 2'000'000;
 constexpr int ORDER_CAPTURE = 1'000'000;
@@ -20,6 +21,12 @@ constexpr int ORDER_BAD = -1'000'000;
 int mvv_lva(const Position& pos, Move m) {
     const int victim = m.is_ep() ? PV_PAWN : PV[type_of(pos.get_piece(m.to()))];
     return victim * 16 - type_of(pos.get_piece(m.from()));
+}
+
+bool see_not_losing(const Position& pos, Move m) {
+    if (m.is_capture()
+        && PV[type_of(pos.get_piece(m.to()))] >= PV[type_of(pos.get_piece(m.from()))]) return true;
+    return see(pos, m) >= 0;
 }
 
 } // namespace
@@ -232,7 +239,10 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
     int moves = 0;
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
-        if (!in_check && m.is_promo() && m.promo() != QUEEN) continue;
+        if (!in_check) {
+            if (m.is_promo() && m.promo() != QUEEN) continue;
+            if (!see_not_losing(pos, m)) continue;
+        }
         Undo u;
         if (!make(m, u)) continue;
         moves++;
@@ -256,8 +266,10 @@ void Search::score_moves(const MoveList& ml, int scores[], Move first, int ply, 
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml[i];
         if (m == first) scores[i] = ORDER_FIRST;
-        else if (m.is_promo()) scores[i] = m.promo() == QUEEN ? ORDER_PROMO : ORDER_BAD + PV[m.promo()];
-        else if (m.is_tactical()) scores[i] = ORDER_CAPTURE + mvv_lva(pos, m);
+        else if (m.is_promo())
+            scores[i] = m.promo() == QUEEN && see(pos, m) >= 0 ? ORDER_PROMO : ORDER_BAD + PV[m.promo()];
+        else if (m.is_tactical())
+            scores[i] = (see_not_losing(pos, m) ? ORDER_CAPTURE : ORDER_BAD) + mvv_lva(pos, m);
         else if (m == killers[ply][0]) scores[i] = ORDER_KILLER_1;
         else if (m == killers[ply][1]) scores[i] = ORDER_KILLER_2;
         else if (m == counter) scores[i] = ORDER_COUNTER;
