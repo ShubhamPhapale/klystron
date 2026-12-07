@@ -10,7 +10,7 @@ namespace {
 constexpr bool is_quiet(Move m) { return !m.is_tactical() && !m.is_promo(); }
 
 // History fits between the countermove and bad captures.
-constexpr int ORDER_FIRST = 10'000'000;
+constexpr int ORDER_TT = 10'000'000;
 constexpr int ORDER_PROMO = 2'000'000;
 constexpr int ORDER_CAPTURE = 1'000'000;
 constexpr int ORDER_KILLER_1 = 900'000;
@@ -95,6 +95,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms) {
     min_depth_done = false;
     nodes = 0;
     pv_len[0] = 0;
+    tt.new_search();
 
     result = SearchResult{};
     MoveList legal;
@@ -132,6 +133,7 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     int scores[256];
     score_moves(ml, scores, first, 0, NULL_MOVE);
 
+    const int orig_alpha = alpha;
     int best_score = -INFINITE;
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
@@ -149,6 +151,10 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
             if (score >= beta) break;
         }
     }
+    if (aborted) return best_score;
+
+    const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
+    tt.store(pos.zobrist_hash, best_out, TranspositionTable::score_to_tt(best_score, 0), depth, bound);
     return best_score;
 }
 
@@ -167,12 +173,28 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
     nodes++;
     seldepth = std::max(seldepth, ply + 1);
 
+    // Mate distance pruning
+    alpha = std::max(alpha, -(MATE - ply));
+    beta = std::min(beta, MATE - ply - 1);
+    if (alpha >= beta) return alpha;
+
+    Move tt_move{};
+    if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
+        tt_move = tte->move;
+        const int s = TranspositionTable::score_from_tt(tte->score, ply);
+        if (tte->depth >= depth
+            && (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha)))
+            return s;
+    }
+
     MoveList ml;
     MoveGen::generate(pos, ml);
     int scores[256];
-    score_moves(ml, scores, NULL_MOVE, ply, prev);
+    score_moves(ml, scores, tt_move, ply, prev);
 
+    const int orig_alpha = alpha;
     int best_score = -INFINITE, moves = 0, quiet_count = 0;
+    Move best{};
     Move quiets[64];
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
@@ -187,6 +209,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
         if (score > best_score) best_score = score;
         if (score > alpha) {
             alpha = score;
+            best = m;
             update_pv(ply, m);
             if (score >= beta) {
                 if (quiet) record_cutoff(m, quiets, quiet_count, depth, ply, prev);
@@ -196,6 +219,9 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
         if (quiet && quiet_count < 64) quiets[quiet_count++] = m;
     }
     if (moves == 0) return in_check ? -(MATE - ply) : 0;
+
+    const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
+    tt.store(pos.zobrist_hash, best, TranspositionTable::score_to_tt(best_score, ply), depth, bound);
     return best_score;
 }
 
@@ -222,7 +248,16 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
     if (pos.is_insufficient_material()) return 0;
     if (ply >= MAX_PLY || q_ply <= 0) return Evaluator::evaluate(pos);
 
+    Move tt_move{};
+    if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
+        tt_move = tte->move;
+        const int s = TranspositionTable::score_from_tt(tte->score, ply);
+        if (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha))
+            return s;
+    }
+
     const bool in_check = pos.in_check();
+    const int orig_alpha = alpha;
     int best_score = -INFINITE;
     if (!in_check) {
         best_score = Evaluator::evaluate(pos);
@@ -234,9 +269,10 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
     if (in_check) MoveGen::generate(pos, ml);
     else MoveGen::generate_captures(pos, ml);
     int scores[256];
-    score_moves(ml, scores, NULL_MOVE, ply, NULL_MOVE);
+    score_moves(ml, scores, tt_move, ply, NULL_MOVE);
 
     int moves = 0;
+    Move best{};
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
         if (!in_check) {
@@ -253,19 +289,23 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
         if (score > best_score) best_score = score;
         if (score > alpha) {
             alpha = score;
+            best = m;
             if (score >= beta) break;
         }
     }
     if (in_check && moves == 0) return -(MATE - ply);
+
+    const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
+    tt.store(pos.zobrist_hash, best, TranspositionTable::score_to_tt(best_score, ply), 0, bound);
     return best_score;
 }
 
-void Search::score_moves(const MoveList& ml, int scores[], Move first, int ply, Move prev) const {
+void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const {
     const auto& hist = history[pos.side_to_move];
     const Move counter = prev.is_null() ? NULL_MOVE : countermove[prev.from()][prev.to()];
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml[i];
-        if (m == first) scores[i] = ORDER_FIRST;
+        if (m == tt_move) scores[i] = ORDER_TT;
         else if (m.is_promo())
             scores[i] = m.promo() == QUEEN && see(pos, m) >= 0 ? ORDER_PROMO : ORDER_BAD + PV[m.promo()];
         else if (m.is_tactical())

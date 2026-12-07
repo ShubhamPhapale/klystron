@@ -215,6 +215,36 @@ TEST(test_eval_symmetry) {
     ASSERT_TRUE(score > -20 && score < 30);
 }
 
+// ===== Search Tests =====
+
+// Qa8#.
+TEST(test_search_finds_mate) {
+    Position pos;
+    pos.set_fen("4k3/8/4K3/8/8/8/8/Q7 w - - 0 1");
+
+    Search search;
+    search.set_tt_size(4);
+    search.pos = pos;
+    SearchResult res = search.search(5, 5000, 5000);
+
+    ASSERT_TRUE(res.score >= MATE_SCORE - 10);
+    ASSERT_TRUE(!res.best_move.is_null());
+    ASSERT_EQ(res.best_move.to_uci(), "a1a8");
+}
+
+TEST(test_search_avoids_checkmate) {
+    Position pos;
+    pos.set_fen("4k3/8/8/8/8/8/1q6/4K3 w - - 0 1");
+
+    Search search;
+    search.set_tt_size(4);
+    search.pos = pos;
+    SearchResult res = search.search(5, 5000, 5000);
+
+    ASSERT_TRUE(res.score < 0);
+    ASSERT_TRUE(!res.best_move.is_null());
+}
+
 // ===== Zobrist Tests =====
 
 TEST(test_zobrist_consistency) {
@@ -367,6 +397,43 @@ TEST(test_movegen_ep_captures) {
         }
     }
     ASSERT_TRUE(found_ep);
+}
+
+TEST(test_tt_roundtrip) {
+    TranspositionTable tt;
+    tt.resize(1);  // 1 MB
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"));
+    Bitboard key = pos.zobrist_hash;
+    uint8_t flags[] = { TT_EXACT, TT_LOWER, TT_UPPER };
+    for (int f = 0; f < 3; f++) {
+        tt.store(key, Move::quiet(SQ_E2, SQ_E4), -150 + f, 12, flags[f]);
+        TTEntry* e = tt.probe(key);
+        ASSERT_TRUE(e != nullptr);
+        ASSERT_EQ(e->key, key);
+        ASSERT_EQ(e->flags & 0x03, flags[f]);
+        ASSERT_EQ(e->depth, 12);
+        ASSERT_EQ(e->score, -150 + f);
+    }
+    int gen_before = tt.generation;
+    tt.new_search();
+    ASSERT_EQ(tt.generation, gen_before + 1);
+    tt.store(key, Move::quiet(SQ_D2, SQ_D4), 200, 15, TT_LOWER);
+    TTEntry* e2 = tt.probe(key);
+    ASSERT_TRUE(e2 != nullptr);
+    ASSERT_EQ(e2->flags & 0x03, TT_LOWER);
+    ASSERT_EQ(e2->depth, 15);
+    ASSERT_EQ(e2->score, 200);
+}
+
+// En passant is a capture, so it resets the halfmove clock.
+TEST(test_apply_moves_ep_halfmove) {
+    UCIEngine eng;
+    std::istringstream iss("fen rnbqkbnr/ppp1pppp/8/3pP3/8/8/PPPP1PPP/RNBQKBNR w KQkq d6 3 2 moves e5d6");
+    eng.parse_position(iss);
+    ASSERT_EQ(eng.pos.halfmove, 0);
+    ASSERT_EQ(eng.pos.get_piece(SQ_D6), WHITE_PAWN);
+    ASSERT_EQ(eng.pos.get_piece(SQ_D5), NONE);
 }
 
 TEST(test_is_repetition) {
@@ -526,6 +593,45 @@ TEST(test_fen_sanitizing) {
     ASSERT_FALSE(pos.set_fen("4k3/8/QQQQQQQQ/8/QQQQQQQQ/8/8/4K3 w - - 0 1"));
 }
 
+// ===== TT replacement =====
+
+TEST(test_tt_bucket_replacement) {
+    TranspositionTable tt;
+    tt.resize(1);
+    const Bitboard step = tt.clusters.size();  // same cluster, different key
+    auto key = [&](int i) { return step * static_cast<Bitboard>(i + 1) + 7; };
+    auto has = [&](int i) { return tt.probe(key(i)) != nullptr; };
+    const Move m = Move::quiet(SQ_E2, SQ_E4);
+
+    const int depths[4] = {9, 3, 7, 5};
+    for (int i = 0; i < 4; i++) tt.store(key(i), m, i, depths[i], TT_EXACT);
+    for (int i = 0; i < 4; i++) ASSERT_TRUE(has(i));  // all four slots are used
+
+    tt.store(key(4), m, 4, 4, TT_EXACT);              // full: evicts depth 3
+    ASSERT_TRUE(has(4) && !has(1) && has(0) && has(2) && has(3));
+
+    // After a new search, stale entries go before fresh ones however deep.
+    tt.new_search();
+    tt.store(key(5), m, 5, 1, TT_EXACT);              // evicts stale depth 4
+    tt.store(key(6), m, 6, 1, TT_EXACT);              // evicts stale depth 5
+    ASSERT_TRUE(has(5) && has(6) && has(0) && has(2) && !has(3) && !has(4));
+
+    // Re-storing a key updates it in place, and a null move keeps the old one.
+    tt.store(key(0), NULL_MOVE, 42, 2, TT_UPPER);
+    ASSERT_EQ(tt.probe(key(0))->score, 42);
+    ASSERT_TRUE(tt.probe(key(0))->move == m);
+    ASSERT_TRUE(has(2) && has(5) && has(6));
+}
+
+// A mate found at one ply must read back correctly from another.
+TEST(test_tt_mate_scores) {
+    const int at_ply_5 = MATE - 9;  // mate 4 plies below ply 5
+    const int stored = TranspositionTable::score_to_tt(at_ply_5, 5);
+    ASSERT_EQ(TranspositionTable::score_from_tt(stored, 3), MATE - 7);
+    ASSERT_EQ(TranspositionTable::score_from_tt(TranspositionTable::score_to_tt(-at_ply_5, 5), 3), -(MATE - 7));
+    ASSERT_EQ(TranspositionTable::score_to_tt(250, 5), 250);
+}
+
 // ===== Search heuristics =====
 
 TEST(test_history_gravity_bounds) {
@@ -534,6 +640,40 @@ TEST(test_history_gravity_bounds) {
     ASSERT_TRUE(h > Search::HIST_MAX * 3 / 4);
     for (int i = 0; i < 1000; i++) { Search::update_history(h, -2000); ASSERT_TRUE(h >= -Search::HIST_MAX); }
     ASSERT_TRUE(h < -Search::HIST_MAX * 3 / 4);
+}
+
+static std::unique_ptr<Search> make_search(const char* fen) {
+    auto s = std::make_unique<Search>();
+    s->set_tt_size(4);
+    s->clear();
+    if (!s->pos.set_fen(fen)) throw std::runtime_error(std::string("bad test FEN: ") + fen);
+    s->pos.record_hash();
+    return s;
+}
+
+TEST(test_search_game_over_roots) {
+    auto mated = make_search("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1");
+    ASSERT_EQ(mated->search(3, 1000, 1000).score, -MATE);
+    auto stale = make_search("7k/5Q2/8/8/8/8/8/4K3 b - - 0 1");
+    const SearchResult r = stale->search(3, 1000, 1000);
+    ASSERT_EQ(r.score, 0);
+    ASSERT_TRUE(r.best_move.is_null());
+}
+
+// A stop before the search starts still gets a legal move.
+TEST(test_search_honors_early_stop) {
+    auto s = make_search(UCIEngine::START_FEN);
+    s->stop();
+    const SearchResult r = s->search(Search::MAX_PLY, 5000, 5000);
+    ASSERT_EQ(r.depth, 1);
+    ASSERT_FALSE(r.best_move.is_null());
+}
+
+TEST(test_search_node_limit) {
+    auto s = make_search(UCIEngine::START_FEN);
+    s->node_limit = 5000;
+    const SearchResult r = s->search(Search::MAX_PLY, 60000, 60000);
+    ASSERT_TRUE(r.nodes <= 5001);
 }
 
 int main() {
@@ -559,6 +699,10 @@ int main() {
     RUN_TEST(test_eval_material);
     RUN_TEST(test_eval_symmetry);
 
+    std::cout << "\nSearch:\n";
+    RUN_TEST(test_search_finds_mate);
+    RUN_TEST(test_search_avoids_checkmate);
+
     std::cout << "\nSEE (Static Exchange Evaluation):\n";
     RUN_TEST(test_see_favorable_no_recapture);
     RUN_TEST(test_see_even_trade);
@@ -578,6 +722,8 @@ int main() {
 
     std::cout << "\nMovegen (EP) + TT + Apply:\n";
     RUN_TEST(test_movegen_ep_captures);
+    RUN_TEST(test_tt_roundtrip);
+    RUN_TEST(test_apply_moves_ep_halfmove);
 
     std::cout << "\nRepetition + FEN width:\n";
     RUN_TEST(test_is_repetition);
@@ -595,8 +741,15 @@ int main() {
     RUN_TEST(test_ep_hash_only_if_capturable);
     RUN_TEST(test_fen_sanitizing);
 
+    std::cout << "\nTT replacement:\n";
+    RUN_TEST(test_tt_bucket_replacement);
+    RUN_TEST(test_tt_mate_scores);
+
     std::cout << "\nSearch heuristics:\n";
     RUN_TEST(test_history_gravity_bounds);
+    RUN_TEST(test_search_game_over_roots);
+    RUN_TEST(test_search_honors_early_stop);
+    RUN_TEST(test_search_node_limit);
 
     std::cout << "\n==================\n";
     std::cout << tests_passed << " passed, " << tests_failed << " failed\n";

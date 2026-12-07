@@ -2,6 +2,7 @@
 #include "board.h"
 #include "eval.h"
 #include "movegen.h"
+#include "tt.h"
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -20,6 +21,7 @@ struct SearchResult {
 
 struct Search {
     Position pos;
+    TranspositionTable tt;
     SearchResult result;
 
     // Called after each iteration, for info lines.
@@ -38,11 +40,14 @@ struct Search {
     void clear_stop() { stop_flag.store(false, std::memory_order_relaxed); }
     [[nodiscard]] bool stop_requested() const { return stop_flag.load(std::memory_order_relaxed); }
 
+    void set_tt_size(int mb) { tt.resize(mb); }
+
     // No new iteration after soft_ms, abort at hard_ms.
     SearchResult search(int depth, int soft_ms, int hard_ms);
 
     [[nodiscard]] int elapsed_ms() const;
 
+    // Everything but the TT.
     void clear();
 
     // Public for the tests.
@@ -81,7 +86,7 @@ private:
 
     bool should_abort();
     void update_pv(int ply, Move m);
-    void score_moves(const MoveList& ml, int scores[], Move first, int ply, Move prev) const;
+    void score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const;
     void record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev);
     void publish(int depth, int score, Move best);
 };

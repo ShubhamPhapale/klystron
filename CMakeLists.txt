@@ -24,6 +24,7 @@ add_library(klystron_core STATIC
     src/movegen.cpp
     src/search.cpp
     src/see.cpp
+    src/tt.cpp
     src/uci.cpp
 )
 target_include_directories(klystron_core PUBLIC src)

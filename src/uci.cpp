@@ -8,6 +8,7 @@
 namespace ce {
 
 UCIEngine::UCIEngine() {
+    search.set_tt_size(DEFAULT_HASH_MB);
     search.clear();
     set_root(START_FEN);
 }
@@ -38,6 +39,8 @@ void UCIEngine::handle_command(const std::string& cmd) {
     if (command == "uci") {
         send("id name klystron\n"
              "id author Shubham Phapale\n"
+             "option name Hash type spin default " + std::to_string(DEFAULT_HASH_MB)
+             + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -49,9 +52,13 @@ void UCIEngine::handle_command(const std::string& cmd) {
         parse_go(iss);
     } else if (command == "stop") {
         search.stop();  // the worker prints bestmove
+    } else if (command == "setoption") {
+        stop_search();
+        parse_setoption(iss);
     } else if (command == "ucinewgame") {
         stop_search();
         search.clear();
+        search.tt.clear();
         set_root(START_FEN);
     } else if (command == "quit") {
         stop_search();
@@ -150,7 +157,7 @@ void UCIEngine::emit_info(const SearchResult& r) {
     const int abs_score = r.score < 0 ? -r.score : r.score;
     std::ostringstream out;
     out << "info depth " << r.depth << " seldepth " << r.seldepth << " score ";
-    if (abs_score > MATE - 1000) {
+    if (abs_score > TranspositionTable::MATE_BOUND) {
         const int moves = std::max((MATE - abs_score + 1) / 2, 1);  // plies -> full moves
         out << "mate " << (r.score > 0 ? moves : -moves);
     } else {
@@ -159,6 +166,14 @@ void UCIEngine::emit_info(const SearchResult& r) {
     out << " nodes " << r.nodes << " nps " << nps << " time " << ms << " pv";
     for (Move m : r.pv) out << ' ' << m.to_uci();
     send(out.str());
+}
+
+void UCIEngine::parse_setoption(std::istringstream& iss) {
+    std::string token, name;
+    int value = 0;
+    iss >> token >> name >> token;  // "name <id> value"
+    if (!(iss >> value)) return;
+    if (name == "Hash") search.set_tt_size(std::clamp(value, 1, MAX_HASH_MB));
 }
 
 } // namespace ce
