@@ -593,6 +593,33 @@ TEST(test_fen_sanitizing) {
     ASSERT_FALSE(pos.set_fen("4k3/8/QQQQQQQQ/8/QQQQQQQQ/8/8/4K3 w - - 0 1"));
 }
 
+TEST(test_eval_phase) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen(UCIEngine::START_FEN));
+    ASSERT_EQ(Evaluator::game_phase(pos), 24);
+    ASSERT_TRUE(pos.set_fen("4k3/pppppppp/8/8/8/8/PPPPPPPP/4K3 w - - 0 1"));
+    ASSERT_EQ(Evaluator::game_phase(pos), 0);
+    ASSERT_TRUE(pos.set_fen("qqqqk3/8/8/8/8/8/8/4KQQQ b - - 0 1"));
+    ASSERT_EQ(Evaluator::game_phase(pos), 24);  // clamped
+}
+
+// A pawn worth 0 mg and 24 eg: the score is exactly 24 - phase.
+TEST(test_eval_taper_is_linear) {
+    auto w = std::make_unique<EvalWeights>();  // all other terms zero
+    w->material[PAWN] = {0, 24};
+    const char* fens[] = {
+        "4k3/8/8/8/8/8/P7/4K3 w - - 0 1",     "4k1n1/8/8/8/8/8/P7/4K3 w - - 0 1",
+        "r3k3/8/8/8/8/8/P7/4K3 w - - 0 1",    "r3k1n1/8/8/8/8/8/P7/4K3 w - - 0 1",
+        "q3k3/8/8/8/8/8/P7/4K3 w - - 0 1",    "qr2k1n1/8/8/8/8/8/P7/4K1NR w - - 0 1",
+        "rnbqkbnr/8/8/8/8/8/P7/RNBQKBNR w - - 0 1",
+    };
+    for (const char* fen : fens) {
+        Position pos;
+        ASSERT_TRUE(pos.set_fen(fen));
+        ASSERT_EQ(Evaluator::evaluate(pos, *w), 24 - Evaluator::game_phase(pos));
+    }
+}
+
 // ===== TT replacement =====
 
 TEST(test_tt_bucket_replacement) {
@@ -740,6 +767,10 @@ int main() {
     RUN_TEST(test_tree_invariants);
     RUN_TEST(test_ep_hash_only_if_capturable);
     RUN_TEST(test_fen_sanitizing);
+
+    std::cout << "\nEvaluation terms:\n";
+    RUN_TEST(test_eval_phase);
+    RUN_TEST(test_eval_taper_is_linear);
 
     std::cout << "\nTT replacement:\n";
     RUN_TEST(test_tt_bucket_replacement);
