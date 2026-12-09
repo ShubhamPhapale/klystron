@@ -2,9 +2,9 @@
 #include "board.h"
 #include "eval.h"
 #include "movegen.h"
+#include "timeman.h"
 #include "tt.h"
 #include <atomic>
-#include <chrono>
 #include <functional>
 #include <vector>
 
@@ -23,6 +23,7 @@ struct Search {
     Position pos;
     TranspositionTable tt;
     SearchResult result;
+    TimeManager tm;
 
     // Called after each iteration, for info lines.
     std::function<void(const SearchResult&)> on_iteration;
@@ -42,10 +43,9 @@ struct Search {
 
     void set_tt_size(int mb) { tt.resize(mb); }
 
-    // No new iteration after soft_ms, abort at hard_ms.
-    SearchResult search(int depth, int soft_ms, int hard_ms);
-
-    [[nodiscard]] int elapsed_ms() const;
+    // Returns a legal move whenever there is one.
+    SearchResult search(int depth, int soft_ms, int hard_ms, int move_overhead = 100,
+                        bool timer_started = false);
 
     // Everything but the TT.
     void clear();
@@ -66,11 +66,12 @@ struct Search {
 private:
     std::atomic<bool> stop_flag{false};
     bool aborted = false;
-    bool min_depth_done = false;
     uint64_t nodes = 0;
     int seldepth = 0;
-    int hard_time = 0;
-    std::chrono::steady_clock::time_point start_time;
+
+    // For time management.
+    int root_legal_moves = 0;
+    uint64_t best_move_nodes = 0, iter_nodes = 0;
 
     // Triangular PV table
     Move pv[MAX_PLY + 1][MAX_PLY + 1]{};
@@ -89,6 +90,8 @@ private:
     void score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const;
     void record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev);
     void publish(int depth, int score, Move best);
+    [[nodiscard]] bool time_to_stop(int depth, int score, int score_drop, int iter_ms,
+                                    bool fail_low, int stability, int mate_streak) const;
 };
 
 } // namespace ce

@@ -485,6 +485,70 @@ TEST(test_fen_rank_width) {
     ASSERT_FALSE(pos.set_fen("4k3/8/8/8/8/8/4K3/81 w - - 0 1"));
 }
 
+TEST(test_tm_increment_and_movestogo1) {
+    int soft = 0, hard = 0;
+    TimeManager::calculate(1000, 1000, 1000, 1000, 0, WHITE, soft, hard, 100);
+    ASSERT_TRUE(soft >= 400);
+    ASSERT_TRUE(hard <= 900);
+    ASSERT_TRUE(soft <= hard);
+
+    TimeManager::calculate(10000, 10000, 0, 0, 1, WHITE, soft, hard, 100);
+    ASSERT_TRUE(soft >= 4000);
+    ASSERT_TRUE(hard <= 9900);
+    ASSERT_TRUE(soft <= hard);
+}
+
+// The budget never exceeds what is left after the overhead.
+TEST(test_tm_low_clock_and_overhead) {
+    int soft = 0, hard = 0;
+    TimeManager::calculate(4000, 4000, 0, 0, 0, WHITE, soft, hard, 5000);
+    ASSERT_EQ(soft, 1);
+    ASSERT_EQ(hard, 1);
+
+    TimeManager::calculate(25, 25, 0, 0, 0, WHITE, soft, hard, 20);
+    ASSERT_TRUE(hard <= 5);
+    ASSERT_TRUE(soft <= hard);
+
+    TimeManager::calculate(31, 31, 0, 0, 0, WHITE, soft, hard, 20);
+    ASSERT_TRUE(hard <= 11);
+    ASSERT_TRUE(soft <= hard);
+}
+
+TEST(test_tm_horizon_and_stretch) {
+    int soft_open = 0, hard_open = 0, soft_eg = 0, hard_eg = 0;
+    TimeManager::calculate(10000, 10000, 0, 0, 0, WHITE, soft_open, hard_open, 100, 6200, 0);
+    TimeManager::calculate(10000, 10000, 0, 0, 0, WHITE, soft_eg, hard_eg, 100, 800, 60);
+    ASSERT_TRUE(soft_eg > soft_open);
+
+    Position p_imb;
+    ASSERT_TRUE(p_imb.set_fen("4k3/8/8/8/8/8/8/QQQQK3 w - - 0 1"));
+    double st = TimeManager::position_stretch(p_imb);
+    ASSERT_TRUE(st >= 0.85 && st <= 1.38);
+}
+
+// Only the hard limit may interrupt an iteration.
+TEST(test_tm_should_abort_ignores_soft) {
+    TimeManager tm;
+    tm.start();
+    tm.soft_time = 0;
+    tm.hard_time = 5000;
+    tm.set_min_depth_done(true);
+    ASSERT_FALSE(tm.should_abort());
+    tm.hard_time = 0;
+    ASSERT_TRUE(tm.should_abort());
+}
+
+// Rxf1 is forced, so it should be played at once.
+TEST(test_tm_forced_single_move) {
+    Search s;
+    s.set_tt_size(4);
+    ASSERT_TRUE(s.pos.set_fen("7k/8/8/8/8/8/6PP/R4r1K w - - 0 1"));
+    s.tm.timed_game = true;
+    SearchResult res = s.search(20, 5000, 5000, 100);
+    ASSERT_EQ(res.best_move.to_uci(), "a1f1");
+    ASSERT_TRUE(res.depth <= 4);
+}
+
 // ===== Attack tables =====
 
 // Slow but obviously correct slider attacks.
@@ -756,6 +820,13 @@ int main() {
     RUN_TEST(test_is_repetition);
     RUN_TEST(test_is_repetition_irreversible);
     RUN_TEST(test_fen_rank_width);
+
+    std::cout << "\nTime Management:\n";
+    RUN_TEST(test_tm_increment_and_movestogo1);
+    RUN_TEST(test_tm_low_clock_and_overhead);
+    RUN_TEST(test_tm_horizon_and_stretch);
+    RUN_TEST(test_tm_should_abort_ignores_soft);
+    RUN_TEST(test_tm_forced_single_move);
 
     std::cout << "\nZobrist:\n";
     RUN_TEST(test_zobrist_consistency);

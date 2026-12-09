@@ -41,6 +41,8 @@ void UCIEngine::handle_command(const std::string& cmd) {
              "id author Shubham Phapale\n"
              "option name Hash type spin default " + std::to_string(DEFAULT_HASH_MB)
              + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
+             "option name MoveOverhead type spin default 100 min 0 max 10000\n"
+             "option name Threads type spin default 1 min 1 max 1\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -107,43 +109,52 @@ void UCIEngine::apply_moves(std::istringstream& iss) {
 }
 
 void UCIEngine::parse_go(std::istringstream& iss) {
-    int movetime = 0, depth = 0;
+    const auto go_start = std::chrono::high_resolution_clock::now();
+    int movetime = 0, depth = 0, moves_to_go = 0;
     int wtime = 0, btime = 0, winc = 0, binc = 0;
     uint64_t node_limit = 0;
-    bool infinite = false;
+    bool infinite = false, is_clock = false;
 
     for (std::string token; iss >> token; ) {
         if (token == "movetime") iss >> movetime;
         else if (token == "depth") iss >> depth;
         else if (token == "nodes") iss >> node_limit;
-        else if (token == "wtime") iss >> wtime;
-        else if (token == "btime") iss >> btime;
+        else if (token == "movestogo") iss >> moves_to_go;
+        else if (token == "wtime") { iss >> wtime; is_clock = true; }
+        else if (token == "btime") { iss >> btime; is_clock = true; }
         else if (token == "winc") iss >> winc;
         else if (token == "binc") iss >> binc;
         else if (token == "infinite") infinite = true;
     }
 
+    const int overhead = search.tm.move_overhead;
     int soft = INT_MAX, hard = INT_MAX;
-    const int our_time = pos.side_to_move == WHITE ? wtime : btime;
-    const int our_inc = pos.side_to_move == WHITE ? winc : binc;
     if (movetime > 0) {
+        is_clock = false;
         soft = hard = movetime;
-    } else if (our_time > 0) {
-        // A thirtieth of the clock plus half the increment.
-        hard = std::max(std::min(our_time / 30 + our_inc / 2, our_time / 2) - 50, 1);
-        soft = std::max(hard / 2, 1);
+    } else if (is_clock) {
+        int non_pawn_mat = 0;
+        for (int pt = KNIGHT; pt < KING; pt++) non_pawn_mat += popcount(pos.piece_type_bb[pt]) * PV[pt];
+        const int ply_num = (pos.fullmove - 1) * 2 + pos.side_to_move;
+        TimeManager::calculate(wtime, btime, winc, binc, moves_to_go, pos.side_to_move,
+                               soft, hard, overhead, non_pawn_mat, ply_num);
+        const int our_time = pos.side_to_move == WHITE ? wtime : btime;
+        hard = std::clamp(hard, 1, std::max(our_time - overhead, 1));
+        soft = std::clamp(static_cast<int>(soft * TimeManager::position_stretch(pos)), 1, hard);
     }
 
     // Set up everything before the worker starts. Clearing the stop flag here
     // means a stop right after go is not lost.
     search.pos = pos;
     search.node_limit = node_limit;
+    search.tm.start_time = go_start;
+    search.tm.timed_game = is_clock;
     search.on_iteration = [this](const SearchResult& r) { emit_info(r); };
     search.clear_stop();
 
     const int max_depth = depth > 0 ? depth : Search::MAX_PLY;
-    search_thread = std::thread([this, max_depth, soft, hard, infinite] {
-        const SearchResult res = search.search(max_depth, soft, hard);
+    search_thread = std::thread([this, max_depth, soft, hard, overhead, infinite] {
+        const SearchResult res = search.search(max_depth, soft, hard, overhead, true);
         // go infinite waits for stop
         while (infinite && !search.stop_requested())
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -152,7 +163,7 @@ void UCIEngine::parse_go(std::istringstream& iss) {
 }
 
 void UCIEngine::emit_info(const SearchResult& r) {
-    const int ms = search.elapsed_ms();
+    const int ms = search.tm.elapsed_ms();
     const uint64_t nps = ms > 0 ? r.nodes * 1000 / static_cast<uint64_t>(ms) : 0;
     const int abs_score = r.score < 0 ? -r.score : r.score;
     std::ostringstream out;
@@ -174,6 +185,8 @@ void UCIEngine::parse_setoption(std::istringstream& iss) {
     iss >> token >> name >> token;  // "name <id> value"
     if (!(iss >> value)) return;
     if (name == "Hash") search.set_tt_size(std::clamp(value, 1, MAX_HASH_MB));
+    else if (name == "MoveOverhead") search.tm.move_overhead = std::clamp(value, 0, 10000);
+    // Threads is accepted but fixed at 1.
 }
 
 } // namespace ce

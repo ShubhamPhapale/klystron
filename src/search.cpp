@@ -7,6 +7,8 @@ namespace ce {
 
 namespace {
 
+constexpr int MATE_BOUND = TranspositionTable::MATE_BOUND;
+
 constexpr bool is_quiet(Move m) { return !m.is_tactical() && !m.is_promo(); }
 
 // History fits between the countermove and bad captures.
@@ -37,18 +39,13 @@ void Search::clear() {
     for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
 }
 
-int Search::elapsed_ms() const {
-    return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - start_time).count());
-}
-
 bool Search::should_abort() {
     if (aborted) return true;
     // Always finish depth 1, so there is a move to play.
-    if (!min_depth_done) return false;
+    if (!tm.min_depth_done) return false;
     if (stop_requested()
         || (node_limit && nodes >= node_limit)
-        || ((nodes & 1023) == 0 && elapsed_ms() >= hard_time))
+        || ((nodes & tm.poll_mask) == 0 && tm.should_abort()))
         aborted = true;
     return aborted;
 }
@@ -85,17 +82,21 @@ void Search::publish(int depth, int score, Move best) {
     if (on_iteration) on_iteration(result);
 }
 
-SearchResult Search::search(int depth, int soft_ms, int hard_ms) {
+SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhead, bool timer_started) {
     // Keep half the history. Killers belong to the old tree.
     for (auto& side : history) for (auto& row : side) for (int& h : row) h /= 2;
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
-    start_time = std::chrono::steady_clock::now();
-    hard_time = hard_ms;
     aborted = false;
-    min_depth_done = false;
     nodes = 0;
     pv_len[0] = 0;
+
     tt.new_search();
+    tm.soft_time = soft_ms;
+    tm.hard_time = hard_ms;
+    tm.move_overhead = move_overhead;
+    tm.poll_mask = hard_ms <= 100 ? 255 : 1023;
+    tm.min_depth_done = false;
+    if (!timer_started) tm.start();
 
     result = SearchResult{};
     MoveList legal;
@@ -106,27 +107,74 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms) {
     }
     result.best_move = legal[0];
 
+    int stability = 0, mate_streak = 0;
+
     for (int d = 1; d <= std::min(depth, MAX_PLY); d++) {
+        const int iter_start_ms = tm.elapsed_ms();
+        const int prev_score = result.score;
+        const Move prev_best = result.best_move;
+
         Move best;
-        const int score = root_search(d, -INFINITE, INFINITE, result.best_move, best);
+        const int score = root_search(d, -INFINITE, INFINITE, prev_best, best);
         if (aborted) {
             // The old best move goes first, so this one beat it.
             if (!best.is_null()) result.best_move = best;
             break;
         }
-        min_depth_done = true;
+        tm.set_min_depth_done(true);
+
+        const bool same_move = d > 1 && best == prev_best;
+        stability = same_move ? stability + 1 : 0;
+        mate_streak = same_move && std::abs(score) >= MATE_BOUND ? mate_streak + 1 : 0;
         publish(d, score, best);
-        if (elapsed_ms() >= soft_ms) break;
+
+        const int drop = d > 1 ? prev_score - score : 0;
+        if (time_to_stop(d, score, drop, tm.elapsed_ms() - iter_start_ms, false, stability, mate_streak))
+            break;
     }
 
     result.nodes = nodes;
     return result;
 }
 
+bool Search::time_to_stop(int depth, int score, int score_drop, int iter_ms,
+                          bool fail_low, int stability, int mate_streak) const {
+    if (!tm.timed_game) return tm.should_stop(nodes);
+
+    // Forced move: bank the time.
+    if (root_legal_moves == 1 && (depth >= 4 || tm.hard_time <= 25)) return true;
+
+    // Mate found and confirmed.
+    if (std::abs(score) >= MATE_BOUND) {
+        const int plies = MATE - std::abs(score);
+        if (plies <= 2 || (mate_streak >= 2 && depth >= plies + 2)) return true;
+    }
+
+    // Spend more when the search is in trouble, less when it is settled.
+    double factor = 1.0;
+    if (depth >= 4) {
+        if (fail_low)              factor *= 1.45;
+        if (score_drop >= 40)      factor *= 1.35;
+        else if (score_drop >= 18) factor *= 1.18;
+        if (depth >= 5 && stability == 0 && !fail_low) factor *= 1.25;
+        if (!fail_low && score_drop < 12) {
+            const double share = iter_nodes ? static_cast<double>(best_move_nodes) / static_cast<double>(iter_nodes) : 0;
+            if (stability >= 4 && share >= 0.72)      factor *= 0.60;
+            else if (stability >= 3 && share >= 0.58) factor *= 0.72;
+            else if (stability >= 2 && share >= 0.65) factor *= 0.82;
+        }
+        factor = std::clamp(factor, 0.50, 1.85);
+    }
+    const int soft = std::clamp(static_cast<int>(tm.soft_time * factor), 1, std::max(tm.hard_time, 1));
+    return tm.should_stop_iteration(soft, iter_ms, stability, fail_low || score_drop >= 15);
+}
+
 int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_out) {
     seldepth = 0;
     pv_len[0] = 0;
     best_out = NULL_MOVE;
+    best_move_nodes = 0;
+    const uint64_t start_nodes = nodes;
 
     MoveList ml;
     MoveGen::generate(pos, ml);
@@ -134,11 +182,14 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     score_moves(ml, scores, first, 0, NULL_MOVE);
 
     const int orig_alpha = alpha;
-    int best_score = -INFINITE;
+    int best_score = -INFINITE, moves = 0;
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
         Undo u;
         if (!make(m, u)) continue;
+        moves++;
+
+        const uint64_t before = nodes;
         const int score = -negamax(depth - 1, -beta, -alpha, 1, m);
         unmake(m, u);
         if (aborted) break;
@@ -147,10 +198,13 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
         if (score > alpha) {
             alpha = score;
             best_out = m;
+            best_move_nodes = nodes - before;
             update_pv(0, m);
             if (score >= beta) break;
         }
     }
+    root_legal_moves = moves;
+    iter_nodes = nodes - start_nodes;
     if (aborted) return best_score;
 
     const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
