@@ -78,6 +78,9 @@ struct Position {
     Undo make_move(Move m);
     void unmake_move(Move m, const Undo& u);
 
+    Undo make_null();
+    void unmake_null(const Undo& u);
+
     [[nodiscard]] bool is_attacked(int s, Color by) const {
         if (pawn_attacks(opposite(by), s) & pieces(by, PAWN)) return true;
         if (knight_attacks(s) & pieces(by, KNIGHT)) return true;
@@ -90,6 +93,8 @@ struct Position {
     [[nodiscard]] bool in_check() const { return in_check(side_to_move); }
 
     void record_hash() { push_history(halfmove); }
+    // For null moves: repetition checks stop here.
+    void record_barrier() { push_history(0); }
     void pop_hash() { hash_count--; }
 
     [[nodiscard]] bool is_repetition() const;

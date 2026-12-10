@@ -641,6 +641,21 @@ TEST(test_ep_hash_only_if_capturable) {
     ASSERT_TRUE(a.zobrist_hash != b.zobrist_hash);
 }
 
+TEST(test_null_move_restores) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("4k3/8/8/8/3pP3/8/8/4K3 b - e3 0 1"));
+    const std::string fen = pos.to_fen();
+    const Bitboard h = pos.zobrist_hash;
+    const Undo u = pos.make_null();
+    ASSERT_EQ(pos.ep_square, NO_SQ);
+    Position ref = pos;
+    ref.compute_zobrist();
+    ASSERT_EQ(pos.zobrist_hash, ref.zobrist_hash);
+    pos.unmake_null(u);
+    ASSERT_EQ(pos.to_fen(), fen);
+    ASSERT_EQ(pos.zobrist_hash, h);
+}
+
 TEST(test_fen_sanitizing) {
     Position pos;
     // Rights without a rook at home are dropped; the rest survive.
@@ -731,6 +746,15 @@ TEST(test_history_gravity_bounds) {
     ASSERT_TRUE(h > Search::HIST_MAX * 3 / 4);
     for (int i = 0; i < 1000; i++) { Search::update_history(h, -2000); ASSERT_TRUE(h >= -Search::HIST_MAX); }
     ASSERT_TRUE(h < -Search::HIST_MAX * 3 / 4);
+}
+
+TEST(test_lmr_table_monotone) {
+    ASSERT_EQ(Search::lmr_reduction(1, 1), 0);
+    for (int d = 2; d < 64; d++)
+        for (int n = 2; n < 64; n++) {
+            ASSERT_TRUE(Search::lmr_reduction(d, n) >= Search::lmr_reduction(d - 1, n));
+            ASSERT_TRUE(Search::lmr_reduction(d, n) >= Search::lmr_reduction(d, n - 1));
+        }
 }
 
 static std::unique_ptr<Search> make_search(const char* fen) {
@@ -837,6 +861,7 @@ int main() {
     RUN_TEST(test_slider_attacks_match_ray_walk);
     RUN_TEST(test_tree_invariants);
     RUN_TEST(test_ep_hash_only_if_capturable);
+    RUN_TEST(test_null_move_restores);
     RUN_TEST(test_fen_sanitizing);
 
     std::cout << "\nEvaluation terms:\n";
@@ -849,6 +874,7 @@ int main() {
 
     std::cout << "\nSearch heuristics:\n";
     RUN_TEST(test_history_gravity_bounds);
+    RUN_TEST(test_lmr_table_monotone);
     RUN_TEST(test_search_game_over_roots);
     RUN_TEST(test_search_honors_early_stop);
     RUN_TEST(test_search_node_limit);

@@ -1,6 +1,8 @@
 #include "search.h"
 #include "see.h"
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstring>
 
 namespace ce {
@@ -37,6 +39,17 @@ void Search::clear() {
     std::memset(history, 0, sizeof(history));
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
+}
+
+int Search::lmr_reduction(int depth, int moves_searched) {
+    static const auto table = [] {
+        std::array<std::array<int8_t, 64>, 64> t{};
+        for (int d = 1; d < 64; d++)
+            for (int n = 1; n < 64; n++)
+                t[d][n] = static_cast<int8_t>(0.75 + std::log(d) * std::log(n) / 2.25);
+        return t;
+    }();
+    return table[std::min(depth, 63)][std::min(moves_searched, 63)];
 }
 
 bool Search::should_abort() {
@@ -114,13 +127,27 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
         const int prev_score = result.score;
         const Move prev_best = result.best_move;
 
+        // Aspiration windows: 20, 40, 80, then open on the side that failed.
+        constexpr int WINDOW = 20, WINDOW_MAX = 80;
+        const bool bounded = d >= 4 && std::abs(prev_score) < MATE_BOUND;
+        int lo = bounded ? WINDOW : INFINITE, hi = lo;
+        int score;
         Move best;
-        const int score = root_search(d, -INFINITE, INFINITE, prev_best, best);
-        if (aborted) {
-            // The old best move goes first, so this one beat it.
-            if (!best.is_null()) result.best_move = best;
-            break;
+        bool fail_low = false;
+        while (true) {
+            const int alpha = lo > WINDOW_MAX ? -INFINITE : prev_score - lo;
+            const int beta = hi > WINDOW_MAX ? INFINITE : prev_score + hi;
+            score = root_search(d, alpha, beta, prev_best, best);
+            if (aborted) {
+                // The old best move goes first, so this one beat it.
+                if (!best.is_null() && score > alpha) result.best_move = best;
+                break;
+            }
+            if (score <= alpha) { fail_low = true; lo *= 2; }
+            else if (score >= beta) hi *= 2;
+            else break;
         }
+        if (aborted) break;
         tm.set_min_depth_done(true);
 
         const bool same_move = d > 1 && best == prev_best;
@@ -129,7 +156,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
         publish(d, score, best);
 
         const int drop = d > 1 ? prev_score - score : 0;
-        if (time_to_stop(d, score, drop, tm.elapsed_ms() - iter_start_ms, false, stability, mate_streak))
+        if (time_to_stop(d, score, drop, tm.elapsed_ms() - iter_start_ms, fail_low, stability, mate_streak))
             break;
     }
 
@@ -169,12 +196,14 @@ bool Search::time_to_stop(int depth, int score, int score_drop, int iter_ms,
     return tm.should_stop_iteration(soft, iter_ms, stability, fail_low || score_drop >= 15);
 }
 
+// best_out stays null on a fail low.
 int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_out) {
     seldepth = 0;
     pv_len[0] = 0;
     best_out = NULL_MOVE;
     best_move_nodes = 0;
     const uint64_t start_nodes = nodes;
+    const bool in_check = pos.in_check();
 
     MoveList ml;
     MoveGen::generate(pos, ml);
@@ -190,7 +219,17 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
         moves++;
 
         const uint64_t before = nodes;
-        const int score = -negamax(depth - 1, -beta, -alpha, 1, m);
+        int score;
+        if (moves == 1) {
+            score = -negamax(depth - 1, -beta, -alpha, 1, true, m);
+        } else {
+            int r = 0;
+            if (depth >= 3 && moves > 4 && is_quiet(m) && !in_check && !pos.in_check())
+                r = std::clamp(lmr_reduction(depth, moves - 1) - 1, 0, depth - 2);
+            score = -negamax(depth - 1 - r, -alpha - 1, -alpha, 1, false, m);
+            if (r && score > alpha) score = -negamax(depth - 1, -alpha - 1, -alpha, 1, false, m);
+            if (score > alpha && score < beta) score = -negamax(depth - 1, -beta, -alpha, 1, true, m);
+        }
         unmake(m, u);
         if (aborted) break;
 
@@ -212,7 +251,8 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     return best_score;
 }
 
-int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
+// prev is the move that led here, null after a null move.
+int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null) {
     pv_len[ply] = 0;
     if (should_abort()) return 0;
 
@@ -221,24 +261,41 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
     // Checkmate on the 100th halfmove still wins.
     if (pos.halfmove >= 100 && (!in_check || MoveGen::has_legal_move(pos))) return 0;
 
-    if (in_check) depth++;  // check extension
-    if (depth <= 0) return quiescence(alpha, beta, ply, Q_MAX_PLY);
+    if (depth <= 0) return quiescence(alpha, beta, ply, Q_MAX_PLY, pv_node);
     if (ply >= MAX_PLY) return Evaluator::evaluate(pos);
     nodes++;
-    seldepth = std::max(seldepth, ply + 1);
+    if (pv_node) seldepth = std::max(seldepth, ply + 1);
 
     // Mate distance pruning
     alpha = std::max(alpha, -(MATE - ply));
     beta = std::min(beta, MATE - ply - 1);
     if (alpha >= beta) return alpha;
 
+    if (in_check) depth++;  // check extension
+
     Move tt_move{};
     if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
         tt_move = tte->move;
         const int s = TranspositionTable::score_from_tt(tte->score, ply);
-        if (tte->depth >= depth
+        if (!pv_node && tte->depth >= depth
             && (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha)))
             return s;
+    }
+
+    // Null move pruning, not in pawn endings.
+    if (!pv_node && !in_check && allow_null && depth >= 3 && std::abs(beta) < MATE_BOUND
+        && pos.non_pawn_pieces(pos.side_to_move)) {
+        const int eval = Evaluator::evaluate(pos);
+        if (eval >= beta) {
+            const int r = 3 + depth / 4 + std::min((eval - beta) / 200, 3);
+            const Undo u = pos.make_null();
+            pos.record_barrier();
+            const int score = -negamax(depth - 1 - r, -beta, -beta + 1, ply + 1, false, NULL_MOVE, false);
+            pos.pop_hash();
+            pos.unmake_null(u);
+            if (aborted) return 0;
+            if (score >= beta) return score >= MATE_BOUND ? beta : score;
+        }
     }
 
     MoveList ml;
@@ -247,16 +304,35 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
     score_moves(ml, scores, tt_move, ply, prev);
 
     const int orig_alpha = alpha;
+    const Color us = pos.side_to_move;
     int best_score = -INFINITE, moves = 0, quiet_count = 0;
     Move best{};
     Move quiets[64];
+
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
         const bool quiet = is_quiet(m);
+        const int hist = quiet ? history[us][m.from()][m.to()] : 0;
+
         Undo u;
         if (!make(m, u)) continue;
         moves++;
-        const int score = -negamax(depth - 1, -beta, -alpha, ply + 1, m);
+        const bool gives_check = pos.in_check();
+
+        int score;
+        if (moves == 1) {
+            score = -negamax(depth - 1, -beta, -alpha, ply + 1, pv_node, m);
+        } else {
+            int r = 0;
+            if (depth >= 3 && moves > (pv_node ? 4 : 2) && quiet && !in_check) {
+                r = lmr_reduction(depth, quiet_count + 1) - pv_node - gives_check - hist / 6000;
+                r = std::clamp(r, 0, depth - 2);
+            }
+            score = -negamax(depth - 1 - r, -alpha - 1, -alpha, ply + 1, false, m);
+            if (r && score > alpha) score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1, false, m);
+            if (pv_node && score > alpha && score < beta)
+                score = -negamax(depth - 1, -beta, -alpha, ply + 1, true, m);
+        }
         unmake(m, u);
         if (aborted) return 0;
 
@@ -264,7 +340,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
         if (score > alpha) {
             alpha = score;
             best = m;
-            update_pv(ply, m);
+            if (pv_node) update_pv(ply, m);
             if (score >= beta) {
                 if (quiet) record_cutoff(m, quiets, quiet_count, depth, ply, prev);
                 break;
@@ -272,6 +348,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, Move prev) {
         }
         if (quiet && quiet_count < 64) quiets[quiet_count++] = m;
     }
+
     if (moves == 0) return in_check ? -(MATE - ply) : 0;
 
     const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
@@ -294,11 +371,11 @@ void Search::record_cutoff(Move best, const Move* tried, int tried_count, int de
 }
 
 // Captures and promotions, or all moves in check.
-int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
+int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
     pv_len[ply] = 0;
     if (should_abort()) return 0;
     nodes++;
-    seldepth = std::max(seldepth, ply + 1);
+    if (pv_node) seldepth = std::max(seldepth, ply + 1);
     if (pos.is_insufficient_material()) return 0;
     if (ply >= MAX_PLY || q_ply <= 0) return Evaluator::evaluate(pos);
 
@@ -306,7 +383,7 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
     if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
         tt_move = tte->move;
         const int s = TranspositionTable::score_from_tt(tte->score, ply);
-        if (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha))
+        if (!pv_node && (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha)))
             return s;
     }
 
@@ -336,7 +413,7 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply) {
         Undo u;
         if (!make(m, u)) continue;
         moves++;
-        const int score = -quiescence(-beta, -alpha, ply + 1, q_ply - 1);
+        const int score = -quiescence(-beta, -alpha, ply + 1, q_ply - 1, pv_node && moves == 1);
         unmake(m, u);
         if (aborted) return 0;
 

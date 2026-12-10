@@ -192,6 +192,20 @@ void Position::unmake_move(Move m, const Undo& u) {
     }
 }
 
+Undo Position::make_null() {
+    Undo u{NONE, castling, ep_square, halfmove, zobrist_hash};
+    zobrist_hash ^= ep_key() ^ ZOBRIST.side_to_move;
+    ep_square = NO_SQ;
+    side_to_move = opposite(side_to_move);
+    return u;
+}
+
+void Position::unmake_null(const Undo& u) {
+    side_to_move = opposite(side_to_move);
+    ep_square = u.ep_square;
+    zobrist_hash = u.zobrist_hash;
+}
+
 bool Position::is_repetition() const {
     int count = 0;
     const int n = hash_count < HISTORY_SIZE ? hash_count : HISTORY_SIZE;

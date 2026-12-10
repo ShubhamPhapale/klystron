@@ -14,7 +14,7 @@ struct SearchResult {
     Move best_move{};
     int score = 0;       // centipawns or a ply-relative mate score
     int depth = 0;       // last completed iteration
-    int seldepth = 0;    // deepest ply
+    int seldepth = 0;    // deepest PV ply
     uint64_t nodes = 0;
     std::vector<Move> pv;
 };
@@ -43,12 +43,12 @@ struct Search {
 
     void set_tt_size(int mb) { tt.resize(mb); }
 
+    // Everything but the TT.
+    void clear();
+
     // Returns a legal move whenever there is one.
     SearchResult search(int depth, int soft_ms, int hard_ms, int move_overhead = 100,
                         bool timer_started = false);
-
-    // Everything but the TT.
-    void clear();
 
     // Public for the tests.
 
@@ -62,6 +62,8 @@ struct Search {
     static void update_history(int& entry, int bonus) {
         entry += bonus - entry * (bonus < 0 ? -bonus : bonus) / HIST_MAX;
     }
+
+    static int lmr_reduction(int depth, int moves_searched);
 
 private:
     std::atomic<bool> stop_flag{false};
@@ -82,8 +84,8 @@ private:
     void unmake(Move m, const Undo& u);
 
     int root_search(int depth, int alpha, int beta, Move first, Move& best_out);
-    int negamax(int depth, int alpha, int beta, int ply, Move prev);
-    int quiescence(int alpha, int beta, int ply, int q_ply);
+    int negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null = true);
+    int quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node);
 
     bool should_abort();
     void update_pv(int ply, Move m);
