@@ -33,6 +33,9 @@ struct Search {
 
     static constexpr int MAX_PLY = 96;
     static constexpr int Q_MAX_PLY = 16;
+    static constexpr int EVAL_CLAMP = 20000;  // keeps evals clear of mate scores
+    static constexpr int RFP_MARGIN = 70;     // per ply
+    static constexpr int RAZOR_MARGIN = 250;  // per ply
     static constexpr int HIST_MAX = 16384;
 
     // The caller clears the flag before each search, not search() itself, so a
@@ -57,11 +60,16 @@ struct Search {
     int history[2][64][64]{};
     // Quiet replies that refuted the opponent's [from][to].
     Move countermove[64][64]{};
+    // Static eval by ply, NO_EVAL in check.
+    static constexpr int NO_EVAL = -INFINITE;
+    int eval_stack[MAX_PLY + 1]{};
 
     // History gravity: stays within +-HIST_MAX.
     static void update_history(int& entry, int bonus) {
         entry += bonus - entry * (bonus < 0 ? -bonus : bonus) / HIST_MAX;
     }
+
+    [[nodiscard]] int static_eval() const;
 
     static int lmr_reduction(int depth, int moves_searched);
 

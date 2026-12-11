@@ -766,6 +766,46 @@ static std::unique_ptr<Search> make_search(const char* fen) {
     return s;
 }
 
+// Tactics survive the pruning, the PV is legal and the position is restored.
+TEST(test_search_pruning_smoke) {
+    struct Case { const char* fen; const char* best; };
+    const Case cases[] = {
+        {"2rr3k/pp3pp1/1nnqbN1p/3pN3/2pP4/2P3Q1/PPB4P/R4RK1 w - - 0 1", "g3g6"},  // WAC.001
+        {"r1b1kb1r/pppp1ppp/5q2/4n3/3KP3/2N3PN/PPP4P/R1BQ1B1R b kq - 0 1", "f8c5"},  // mate in 3
+        {"5rk1/1ppb3p/p1pb4/6q1/3P1p1r/2P1R2P/PP1BQ1P1/5RKN w - - 0 1", "e3g3"},  // WAC.003
+    };
+    for (const Case& c : cases) {
+        auto s = make_search(c.fen);
+        s->node_limit = 1'500'000;  // a budget, not a depth: pruning trades depth for speed
+        const SearchResult r = s->search(Search::MAX_PLY, 60000, 60000);
+        ASSERT_EQ(r.best_move.to_uci(), std::string(c.best));
+        ASSERT_EQ(s->pos.to_fen(), std::string(c.fen));
+        ASSERT_EQ(s->pos.hash_count, 1);
+        Position p = s->pos;
+        for (Move m : r.pv) {
+            MoveList ml;
+            MoveGen::generate_legal(p, ml);
+            bool legal = false;
+            for (int i = 0; i < ml.size(); i++) legal |= ml[i] == m;
+            ASSERT_TRUE(legal);
+            p.make_move(m);
+        }
+    }
+}
+
+TEST(test_search_fills_ordering_tables) {
+    auto s = make_search(VARIED_FENS[1]);
+    (void)s->search(8, 20000, 20000);
+    int counters = 0, hist[2] = {0, 0};
+    for (auto& row : s->countermove)
+        for (Move m : row)
+            if (!m.is_null()) { counters++; ASSERT_FALSE(m.is_tactical() || m.is_promo()); }
+    for (int c = 0; c < 2; c++)
+        for (auto& row : s->history[c])
+            for (int h : row) { hist[c] += h != 0; ASSERT_TRUE(std::abs(h) <= Search::HIST_MAX); }
+    ASSERT_TRUE(counters > 0 && hist[WHITE] > 0 && hist[BLACK] > 0);
+}
+
 TEST(test_search_game_over_roots) {
     auto mated = make_search("R5k1/5ppp/8/8/8/8/8/4K3 b - - 0 1");
     ASSERT_EQ(mated->search(3, 1000, 1000).score, -MATE);
@@ -875,6 +915,8 @@ int main() {
     std::cout << "\nSearch heuristics:\n";
     RUN_TEST(test_history_gravity_bounds);
     RUN_TEST(test_lmr_table_monotone);
+    RUN_TEST(test_search_pruning_smoke);
+    RUN_TEST(test_search_fills_ordering_tables);
     RUN_TEST(test_search_game_over_roots);
     RUN_TEST(test_search_honors_early_stop);
     RUN_TEST(test_search_node_limit);

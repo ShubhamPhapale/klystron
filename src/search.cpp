@@ -39,6 +39,11 @@ void Search::clear() {
     std::memset(history, 0, sizeof(history));
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
+    for (int& e : eval_stack) e = NO_EVAL;
+}
+
+int Search::static_eval() const {
+    return std::clamp(Evaluator::evaluate(pos), -EVAL_CLAMP, EVAL_CLAMP);
 }
 
 int Search::lmr_reduction(int depth, int moves_searched) {
@@ -204,6 +209,7 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     best_move_nodes = 0;
     const uint64_t start_nodes = nodes;
     const bool in_check = pos.in_check();
+    eval_stack[0] = in_check ? NO_EVAL : static_eval();
 
     MoveList ml;
     MoveGen::generate(pos, ml);
@@ -262,7 +268,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     if (pos.halfmove >= 100 && (!in_check || MoveGen::has_legal_move(pos))) return 0;
 
     if (depth <= 0) return quiescence(alpha, beta, ply, Q_MAX_PLY, pv_node);
-    if (ply >= MAX_PLY) return Evaluator::evaluate(pos);
+    if (ply >= MAX_PLY) return static_eval();
     nodes++;
     if (pv_node) seldepth = std::max(seldepth, ply + 1);
 
@@ -274,19 +280,39 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     if (in_check) depth++;  // check extension
 
     Move tt_move{};
-    if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
+    int tt_score = 0;
+    const TTEntry* tte = tt.probe(pos.zobrist_hash);
+    uint8_t tt_bound = TT_EXACT;
+    if (tte) {
         tt_move = tte->move;
-        const int s = TranspositionTable::score_from_tt(tte->score, ply);
+        tt_score = TranspositionTable::score_from_tt(tte->score, ply);
+        tt_bound = tte->bound();
         if (!pv_node && tte->depth >= depth
-            && (tte->bound() == TT_EXACT || (tte->bound() == TT_LOWER ? s >= beta : s <= alpha)))
-            return s;
+            && (tt_bound == TT_EXACT || (tt_bound == TT_LOWER ? tt_score >= beta : tt_score <= alpha)))
+            return tt_score;
     }
 
-    // Null move pruning, not in pawn endings.
-    if (!pv_node && !in_check && allow_null && depth >= 3 && std::abs(beta) < MATE_BOUND
-        && pos.non_pawn_pieces(pos.side_to_move)) {
-        const int eval = Evaluator::evaluate(pos);
-        if (eval >= beta) {
+    // Stored at PV nodes too, or the improving check reads stale values.
+    const int raw_eval = in_check ? NO_EVAL : static_eval();
+    eval_stack[ply] = raw_eval;
+    const bool improving = !in_check && ply >= 2
+        && (eval_stack[ply - 2] == NO_EVAL || raw_eval > eval_stack[ply - 2]);
+    // Use the TT score when its bound allows.
+    int eval = raw_eval;
+    if (tte && !in_check && std::abs(tt_score) < MATE_BOUND
+        && (tt_bound == TT_EXACT || (tt_bound == TT_LOWER ? tt_score > eval : tt_score < eval)))
+        eval = tt_score;
+
+    if (!pv_node && !in_check && std::abs(beta) < MATE_BOUND) {
+        // Reverse futility pruning
+        if (depth <= 6 && eval - RFP_MARGIN * (depth - improving) >= beta) return eval;
+
+        // Razoring
+        if (depth <= 2 && eval + RAZOR_MARGIN * depth <= alpha)
+            return quiescence(alpha, beta, ply, Q_MAX_PLY, pv_node);
+
+        // Null move pruning, not in pawn endings.
+        if (allow_null && depth >= 3 && eval >= beta && pos.non_pawn_pieces(pos.side_to_move)) {
             const int r = 3 + depth / 4 + std::min((eval - beta) / 200, 3);
             const Undo u = pos.make_null();
             pos.record_barrier();
@@ -298,6 +324,9 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
         }
     }
 
+    // Internal iterative reduction
+    if (depth >= 5 && tt_move.is_null() && !in_check) depth--;
+
     MoveList ml;
     MoveGen::generate(pos, ml);
     int scores[256];
@@ -308,16 +337,40 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     int best_score = -INFINITE, moves = 0, quiet_count = 0;
     Move best{};
     Move quiets[64];
+    bool skip_quiets = false;
 
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
         const bool quiet = is_quiet(m);
         const int hist = quiet ? history[us][m.from()][m.to()] : 0;
 
+        // Shallow pruning, once we are not getting mated.
+        if (!pv_node && !in_check && best_score > -MATE_BOUND) {
+            if (quiet) {
+                if (skip_quiets) continue;
+                // Late move pruning
+                if (depth <= 6 && moves >= (3 + depth * depth) / (improving ? 1 : 2)) {
+                    skip_quiets = true;
+                    continue;
+                }
+            } else if (depth <= 6 && scores[i] < ORDER_BAD / 2 && see(pos, m) < -90 * depth) {
+                continue;
+            }
+        }
+
         Undo u;
         if (!make(m, u)) continue;
         moves++;
         const bool gives_check = pos.in_check();
+
+        // Futility pruning. The margin goes into best_score to keep the
+        // stored bound valid.
+        if (quiet && !gives_check && !pv_node && !in_check && moves > 1 && depth <= 6
+            && best_score > -MATE_BOUND && raw_eval + 100 + 70 * depth <= alpha) {
+            best_score = std::max(best_score, raw_eval + 100 + 70 * depth);
+            unmake(m, u);
+            continue;
+        }
 
         int score;
         if (moves == 1) {
@@ -325,7 +378,8 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
         } else {
             int r = 0;
             if (depth >= 3 && moves > (pv_node ? 4 : 2) && quiet && !in_check) {
-                r = lmr_reduction(depth, quiet_count + 1) - pv_node - gives_check - hist / 6000;
+                r = lmr_reduction(depth, quiet_count + 1) + !improving - pv_node - gives_check
+                  - hist / 6000;
                 r = std::clamp(r, 0, depth - 2);
             }
             score = -negamax(depth - 1 - r, -alpha - 1, -alpha, ply + 1, false, m);
@@ -377,7 +431,7 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
     nodes++;
     if (pv_node) seldepth = std::max(seldepth, ply + 1);
     if (pos.is_insufficient_material()) return 0;
-    if (ply >= MAX_PLY || q_ply <= 0) return Evaluator::evaluate(pos);
+    if (ply >= MAX_PLY || q_ply <= 0) return static_eval();
 
     Move tt_move{};
     if (const TTEntry* tte = tt.probe(pos.zobrist_hash)) {
@@ -389,11 +443,11 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
 
     const bool in_check = pos.in_check();
     const int orig_alpha = alpha;
-    int best_score = -INFINITE;
+    int best_score = -INFINITE, stand_pat = NO_EVAL;
     if (!in_check) {
-        best_score = Evaluator::evaluate(pos);
-        if (best_score >= beta) return best_score;
-        alpha = std::max(alpha, best_score);
+        best_score = stand_pat = static_eval();
+        if (stand_pat >= beta) return stand_pat;
+        alpha = std::max(alpha, stand_pat);
     }
 
     MoveList ml;
@@ -408,6 +462,15 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
         const Move m = ml.pick(i, scores);
         if (!in_check) {
             if (m.is_promo() && m.promo() != QUEEN) continue;
+            // Delta pruning
+            if (!m.is_promo()) {
+                const int victim = m.is_ep() ? PV_PAWN : PV[type_of(pos.get_piece(m.to()))];
+                const int ceiling = stand_pat + victim + 200;
+                if (ceiling <= alpha) {
+                    best_score = std::max(best_score, ceiling);
+                    continue;
+                }
+            }
             if (!see_not_losing(pos, m)) continue;
         }
         Undo u;
