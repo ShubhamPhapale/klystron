@@ -360,6 +360,17 @@ TEST(test_see_recapture_promotes) {
     ASSERT_EQ(see(pos, Move::capture(SQ_D1, SQ_D8)), 320);
 }
 
+// Moving the white pawn from a4 to c3 makes the a5 pawn passed.
+TEST(test_eval_black_passed_pawn) {
+    Position pos_passed;
+    ASSERT_TRUE(pos_passed.set_fen("4k3/8/8/p7/8/2P5/8/3K4 b - - 0 1"));
+    int eval_passed = Evaluator::evaluate(pos_passed);
+    Position pos_blocked;
+    ASSERT_TRUE(pos_blocked.set_fen("4k3/8/8/p7/P7/8/8/2K5 b - - 0 1"));
+    int eval_blocked = Evaluator::evaluate(pos_blocked);
+    ASSERT_TRUE(eval_passed != eval_blocked);
+}
+
 // KB v KB is only a dead draw when the bishops share a color.
 TEST(test_board_same_color_bishop) {
     Position pos_same;
@@ -672,6 +683,14 @@ TEST(test_fen_sanitizing) {
     ASSERT_FALSE(pos.set_fen("4k3/8/QQQQQQQQ/8/QQQQQQQQ/8/8/4K3 w - - 0 1"));
 }
 
+// ===== Evaluation terms =====
+
+static int eval_fen(const char* fen) {
+    Position pos;
+    if (!pos.set_fen(fen)) throw std::runtime_error(std::string("bad test FEN: ") + fen);
+    return Evaluator::evaluate(pos);
+}
+
 TEST(test_eval_phase) {
     Position pos;
     ASSERT_TRUE(pos.set_fen(UCIEngine::START_FEN));
@@ -697,6 +716,56 @@ TEST(test_eval_taper_is_linear) {
         ASSERT_TRUE(pos.set_fen(fen));
         ASSERT_EQ(Evaluator::evaluate(pos, *w), 24 - Evaluator::game_phase(pos));
     }
+}
+
+TEST(test_eval_pawn_sets) {
+    Position pos;
+    // White a2, d4, e3, h5; black d5, f5, h7. d4/e3 support each other.
+    ASSERT_TRUE(pos.set_fen("4k3/7p/8/3p1p1P/3P4/4P3/P7/4K3 w - - 0 1"));
+    ASSERT_EQ(Evaluator::isolated_pawns(pos, WHITE), sq_bb(SQ_A2) | sq_bb(SQ_H5));
+    ASSERT_EQ(Evaluator::passed_pawns(pos, WHITE), sq_bb(SQ_A2));
+    ASSERT_EQ(Evaluator::passed_pawns(pos, BLACK), EMPTY_BB);
+    ASSERT_EQ(Evaluator::isolated_pawns(pos, BLACK), sq_bb(SQ_D5) | sq_bb(SQ_F5) | sq_bb(SQ_H7));
+    // e3's only neighbour is ahead on d4, and black controls its stop square e4.
+    ASSERT_EQ(Evaluator::backward_pawns(pos, WHITE), sq_bb(SQ_E3));
+    // A neighbour beside the pawn can still support it: not backward.
+    ASSERT_TRUE(pos.set_fen("4k3/8/8/3p4/8/3PP3/8/4K3 w - - 0 1"));
+    ASSERT_EQ(Evaluator::backward_pawns(pos, WHITE), EMPTY_BB);
+}
+
+TEST(test_eval_draw_scaling) {
+    Position pos;
+    // Opposite-colored bishops with pawns: halved.
+    ASSERT_TRUE(pos.set_fen("4kb2/8/8/8/8/8/PP6/4KB2 w - - 0 1"));
+    ASSERT_EQ(Evaluator::draw_scale(pos, WHITE), 32);
+    // Same-colored bishops, or any other piece on the board: not scaled.
+    ASSERT_TRUE(pos.set_fen("2b1k3/8/8/8/8/8/PP6/4KB2 w - - 0 1"));
+    ASSERT_EQ(Evaluator::draw_scale(pos, WHITE), 64);
+    ASSERT_TRUE(pos.set_fen("4kb1r/8/8/8/8/8/PP6/4KB1R w - - 0 1"));
+    ASSERT_EQ(Evaluator::draw_scale(pos, WHITE), 64);
+    // Two knights cannot force mate; rook against bishop is usually drawn.
+    ASSERT_EQ(std::abs(eval_fen("4k3/8/8/8/8/8/8/1N2K1N1 w - - 0 1")) < 150, true);
+    ASSERT_EQ(std::abs(eval_fen("4kb2/8/8/8/8/8/8/R3K3 w - - 0 1")) < 100, true);
+}
+
+// KQK and KRK: better as the lone king nears the edge and ours comes closer.
+TEST(test_eval_mop_up) {
+    ASSERT_TRUE(eval_fen("k7/8/8/8/3K4/8/8/7R w - - 0 1") > eval_fen("8/8/8/3k4/8/3K4/8/7R w - - 0 1"));
+    ASSERT_TRUE(eval_fen("7k/8/5K2/8/8/8/8/Q7 b - - 0 1") < 0);
+    ASSERT_TRUE(eval_fen("4k3/8/4K3/8/8/8/8/R7 w - - 0 1") > eval_fen("4k3/8/8/8/8/8/4K3/R7 w - - 0 1"));
+}
+
+TEST(test_eval_trapped_bishop) {
+    auto w = std::make_unique<EvalWeights>();
+    w->trapped_bishop = {-100, -100};
+    auto eval = [&](const char* fen) {
+        Position pos;
+        if (!pos.set_fen(fen)) throw std::runtime_error(fen);
+        return Evaluator::evaluate(pos, *w);
+    };
+    ASSERT_EQ(eval("4k3/B1p4p/1p6/8/8/8/P7/4K3 w - - 0 1"), -100);
+    ASSERT_EQ(eval("4k3/B1p4p/8/1p6/8/8/P7/4K3 w - - 0 1"), 0);
+    ASSERT_EQ(eval("4k3/p7/8/8/8/6P1/P4P1b/4K3 w - - 0 1"), 100);  // black's, on h2
 }
 
 // ===== TT replacement =====
@@ -869,6 +938,9 @@ int main() {
     RUN_TEST(test_see_promo_value);
     RUN_TEST(test_see_recapture_promotes);
 
+    std::cout << "\nEvaluation (passed pawns):\n";
+    RUN_TEST(test_eval_black_passed_pawn);
+
     std::cout << "\nBoard (insufficient material):\n";
     RUN_TEST(test_board_same_color_bishop);
 
@@ -907,6 +979,10 @@ int main() {
     std::cout << "\nEvaluation terms:\n";
     RUN_TEST(test_eval_phase);
     RUN_TEST(test_eval_taper_is_linear);
+    RUN_TEST(test_eval_pawn_sets);
+    RUN_TEST(test_eval_draw_scaling);
+    RUN_TEST(test_eval_mop_up);
+    RUN_TEST(test_eval_trapped_bishop);
 
     std::cout << "\nTT replacement:\n";
     RUN_TEST(test_tt_bucket_replacement);
