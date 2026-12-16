@@ -7,3 +7,8 @@ build-san/
 *.pyc
 __pycache__/
 
+# Local tooling, not part of the engine
+bench/
+AGENTS.md
+lichess-bot/
+.pi/
