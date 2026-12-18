@@ -32,6 +32,7 @@ int run_bench() {
     constexpr int NO_LIMIT_MS = 3'600'000;
     auto search = std::make_unique<Search>();
     search->set_tt_size(UCIEngine::DEFAULT_HASH_MB);
+    search->nnue.load_embedded();
     uint64_t total = 0;
     const auto start = std::chrono::steady_clock::now();
     for (const char* fen : BENCH_FENS) {

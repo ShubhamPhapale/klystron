@@ -3,12 +3,19 @@
 #include "movegen.h"
 #include "eval.h"
 #include "search.h"
+#include "nnue.h"
 #include "see.h"
 #include "uci.h"
 #include <iostream>
 #include <string>
 #include <sstream>
+#include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <cstdio>
+#include <fstream>
+#include <random>
+#include <vector>
 #include <cstdlib>
 #include <memory>
 #include <stdexcept>
@@ -509,6 +516,125 @@ TEST(test_uci_chess960_moves) {
     ASSERT_EQ(eng.pos.get_piece(SQ_C8), BLACK_KING);
     ASSERT_EQ(eng.pos.get_piece(SQ_D8), BLACK_ROOK);
     ASSERT_EQ(eng.pos.castling, 0);
+}
+
+// A random network in bullet's layout, written to a file.
+std::vector<int16_t> write_random_net(const std::string& path, uint64_t seed) {
+    std::mt19937_64 rng(seed);
+    auto pick = [&](int lo, int hi) { return static_cast<int16_t>(lo + static_cast<int>(rng() % static_cast<uint64_t>(hi - lo + 1))); };
+    constexpr int H = NNUE::HIDDEN;
+    std::vector<int16_t> w;
+    for (int i = 0; i < 768 * H + H; i++) w.push_back(pick(-60, 60));
+    for (int i = 0; i < 2 * H; i++) w.push_back(pick(-127, 127));
+    w.push_back(pick(-2000, 2000));
+    std::vector<int16_t> padded = w;
+    while (padded.size() * 2 % 64) padded.push_back(0);
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(padded.data()),
+                                               static_cast<std::streamsize>(padded.size() * 2));
+    return w;
+}
+
+// The network's output computed from scratch, without SIMD.
+int reference_eval(const std::vector<int16_t>& w, const Position& pos) {
+    constexpr int H = NNUE::HIDDEN;
+    int64_t sum = 0;
+    for (int half = 0; half < 2; half++) {
+        const int side = half == 0 ? pos.side_to_move : opposite(pos.side_to_move);
+        for (int i = 0; i < H; i++) {
+            int v = w[static_cast<size_t>(768 * H + i)];
+            for (int s = 0; s < 64; s++)
+                if (pos.get_piece(s) != NONE) v += w[static_cast<size_t>(NNUE::feature(side, pos.get_piece(s), s) * H + i)];
+            const int x = std::clamp(v, 0, NNUE::QA);
+            sum += static_cast<int64_t>(x) * x * w[static_cast<size_t>(768 * H + H + half * H + i)];
+        }
+    }
+    const int64_t out = (sum / NNUE::QA + w.back()) * NNUE::SCALE / (NNUE::QA * NNUE::QB);
+    return static_cast<int>(std::clamp<int64_t>(out, -20000, 20000));
+}
+
+TEST(test_nnue_load) {
+    const std::string path = "klystron-test-net.bin";
+    write_random_net(path, 1);
+    NNUE net(8);
+    ASSERT_TRUE(net.load_file(path));
+    std::remove(path.c_str());
+    ASSERT_FALSE(net.load_file("klystron-no-such-net.bin"));
+    ASSERT_TRUE(net.loaded());  // a failed load keeps the network
+}
+
+TEST(test_nnue_incremental_matches_refresh) {
+    const std::string path = "klystron-test-net.bin";
+    const std::vector<int16_t> w = write_random_net(path, 2);
+    NNUE inc(512), full(1);
+    ASSERT_TRUE(inc.load_file(path));
+    full.share(inc);
+    std::remove(path.c_str());
+
+    const char* fens[] = {
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "rk4r1/8/8/8/8/8/8/RK4R1 w GAga - 0 1",
+        "bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+    };
+    std::mt19937_64 rng(3);
+    int checked = 0;
+    for (const char* fen : fens) {
+        for (int game = 0; game < 8; game++) {
+            Position pos;
+            ASSERT_TRUE(pos.set_fen(fen));
+            inc.refresh(pos);
+            std::vector<std::pair<Move, Undo>> line;
+            for (int ply = 0; ply < 60; ply++) {
+                MoveList ml;
+                MoveGen::generate_legal(pos, ml);
+                if (ml.size() == 0) break;
+                const Move m = ml[static_cast<int>(rng() % static_cast<uint64_t>(ml.size()))];
+                const Undo u = pos.make_move(m);
+                inc.push(pos, m, u.captured);
+                line.push_back({m, u});
+                full.refresh(pos);
+                ASSERT_TRUE(std::memcmp(&inc.current(), &full.current(), sizeof(NNUE::Accumulator)) == 0);
+                ASSERT_EQ(inc.evaluate(pos.side_to_move), reference_eval(w, pos));
+                checked++;
+            }
+            // Going back restores each earlier accumulator.
+            while (!line.empty()) {
+                pos.unmake_move(line.back().first, line.back().second);
+                inc.pop();
+                line.pop_back();
+                full.refresh(pos);
+                ASSERT_TRUE(std::memcmp(&inc.current(), &full.current(), sizeof(NNUE::Accumulator)) == 0);
+            }
+        }
+    }
+    ASSERT_TRUE(checked > 2000);
+}
+
+// A search with the network leaves its stack at the root, and UseNNUE off
+// goes back to the HCE.
+TEST(test_nnue_in_search) {
+    const std::string path = "klystron-test-net.bin";
+    write_random_net(path, 4);
+    UCIEngine eng;
+    std::istringstream opt("name EvalFile value " + path);
+    eng.parse_setoption(opt);
+    std::remove(path.c_str());
+    ASSERT_TRUE(eng.search.nnue_active());
+    eng.search.pos.set_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
+    const SearchResult r = eng.search.search(6, 1 << 30, 1 << 30);
+    ASSERT_FALSE(r.best_move.is_null());
+    // Every push in the search was popped: the stack is back at the root.
+    NNUE fresh(1);
+    fresh.share(eng.search.nnue);
+    fresh.refresh(eng.search.pos);
+    ASSERT_TRUE(std::memcmp(&eng.search.nnue.current(), &fresh.current(), sizeof(NNUE::Accumulator)) == 0);
+
+    std::istringstream off("name UseNNUE value false");
+    eng.parse_setoption(off);
+    ASSERT_FALSE(eng.search.nnue_active());
+    ASSERT_EQ(eng.search.static_eval(), std::clamp(Evaluator::evaluate(eng.search.pos), -Search::EVAL_CLAMP, Search::EVAL_CLAMP));
 }
 
 TEST(test_is_repetition) {
@@ -1046,6 +1172,9 @@ int main() {
     RUN_TEST(test_chess960_castling);
     RUN_TEST(test_perft_chess960);
     RUN_TEST(test_uci_chess960_moves);
+    RUN_TEST(test_nnue_load);
+    RUN_TEST(test_nnue_incremental_matches_refresh);
+    RUN_TEST(test_nnue_in_search);
     RUN_TEST(test_is_repetition);
     RUN_TEST(test_is_repetition_irreversible);
     RUN_TEST(test_fen_rank_width);

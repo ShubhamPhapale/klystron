@@ -54,7 +54,8 @@ int Search::quiet_history(Move m, int ply) const {
 }
 
 int Search::static_eval() const {
-    return std::clamp(Evaluator::evaluate(pos), -EVAL_CLAMP, EVAL_CLAMP);
+    const int v = nnue_active() ? nnue.evaluate(pos.side_to_move) : Evaluator::evaluate(pos);
+    return std::clamp(v, -EVAL_CLAMP, EVAL_CLAMP);
 }
 
 int Search::lmr_reduction(int depth, int moves_searched) {
@@ -87,10 +88,12 @@ bool Search::make(Move m, Undo& u) {
         return false;
     }
     pos.record_hash();
+    if (nnue_active()) nnue.push(pos, m, u.captured);
     return true;
 }
 
 void Search::unmake(Move m, const Undo& u) {
+    if (nnue_active()) nnue.pop();
     pos.pop_hash();
     pos.unmake_move(m, u);
 }
@@ -129,6 +132,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
     tm.min_depth_done = false;
     if (!timer_started) tm.start();
 
+    if (nnue_active()) nnue.refresh(pos);
     result = SearchResult{};
     MoveList legal;
     MoveGen::generate_legal(pos, legal);

@@ -11,6 +11,7 @@ namespace ce {
 UCIEngine::UCIEngine() {
     search.set_tt_size(DEFAULT_HASH_MB);
     search.clear();
+    search.nnue.load_embedded();
     set_root(START_FEN);
 }
 
@@ -47,6 +48,8 @@ void UCIEngine::handle_command(const std::string& cmd) {
              "option name Clear Hash type button\n"
              "option name SyzygyPath type string default <empty>\n"
              "option name UCI_Chess960 type check default false\n"
+             "option name UseNNUE type check default true\n"
+             "option name EvalFile type string default <embedded>\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -169,6 +172,8 @@ void UCIEngine::parse_go(std::istringstream& iss) {
     search.tt.new_search();
     for (auto& h : helpers) {
         h->pos = pos;
+        h->nnue.share(search.nnue);
+        h->use_nnue = search.use_nnue;
         h->tm.start_time = go_start;
         h->clear_stop();
     }
@@ -222,6 +227,14 @@ void UCIEngine::parse_setoption(std::istringstream& iss) {
     else if (name == "Threads" && numeric) set_threads(std::clamp(n, 1, MAX_THREADS));
     else if (name == "Clear Hash") search.tt.clear();
     else if (name == "UCI_Chess960") chess960 = value == "true";
+    else if (name == "UseNNUE" || name == "EvalFile") {
+        if (name == "UseNNUE") search.use_nnue = value == "true";
+        else if (value == "<embedded>" ? !search.nnue.load_embedded() && NNUE::has_embedded()
+                                       : !search.nnue.load_file(value))
+            send("info string Cannot load EvalFile " + value + ", keeping the current network");
+        // Scores in the table came from the other evaluation.
+        search.tt.clear();
+    }
     else if (name == "SyzygyPath") {
         const int n_pieces = syzygy::init(value.empty() ? "<empty>" : value);
         send("info string Syzygy tables for up to " + std::to_string(n_pieces) + " pieces");

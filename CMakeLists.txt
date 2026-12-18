@@ -21,6 +21,7 @@ add_library(klystron_core STATIC
     src/eval.cpp
     src/fathom.cpp
     src/movegen.cpp
+    src/nnue.cpp
     src/search.cpp
     src/see.cpp
     src/syzygy.cpp
@@ -30,6 +31,13 @@ add_library(klystron_core STATIC
 )
 target_include_directories(klystron_core PUBLIC src PRIVATE src/fathom)
 target_link_libraries(klystron_core PUBLIC Threads::Threads)
+# The default network, if there is one, is built into the binary.
+set(EVALFILE "${CMAKE_SOURCE_DIR}/nets/default.nnue" CACHE FILEPATH "Network to embed")
+if(EXISTS "${EVALFILE}")
+    set_source_files_properties(src/nnue.cpp PROPERTIES
+        COMPILE_DEFINITIONS "KLYSTRON_NET=\"${EVALFILE}\""
+        OBJECT_DEPENDS "${EVALFILE}")
+endif()
 target_compile_options(klystron_core PUBLIC -Wall -Wextra -Wshadow)
 if(WITH_SANITIZER)
     target_compile_options(klystron_core PUBLIC -O1 -g -fno-omit-frame-pointer

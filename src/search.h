@@ -2,6 +2,7 @@
 #include "board.h"
 #include "eval.h"
 #include "movegen.h"
+#include "nnue.h"
 #include "timeman.h"
 #include "tt.h"
 #include <atomic>
@@ -31,6 +32,11 @@ struct Search {
 
     // 0 = no limit
     uint64_t node_limit = 0;
+
+    // Network evaluation; the HCE is used when it is off or not loaded.
+    NNUE nnue{MAX_PLY + 32};
+    bool use_nnue = true;
+    [[nodiscard]] bool nnue_active() const { return use_nnue && nnue.loaded(); }
 
     static constexpr int MAX_PLY = 96;
     static constexpr int Q_MAX_PLY = 16;
