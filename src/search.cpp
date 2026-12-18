@@ -41,6 +41,7 @@ void Search::clear() {
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
     std::fill(cont_hist.begin(), cont_hist.end(), 0);
+    std::memset(capture_hist, 0, sizeof(capture_hist));
     for (int& e : eval_stack) e = NO_EVAL;
 }
 
@@ -115,6 +116,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
     // Keep half the history. Killers belong to the old tree.
     for (auto& side : history) for (auto& row : side) for (int& h : row) h /= 2;
     for (int16_t& h : cont_hist) h /= 2;
+    for (auto& piece : capture_hist) for (auto& sq : piece) for (int& h : sq) h /= 2;
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     aborted = false;
     nodes = 0;
@@ -369,7 +371,8 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     const int orig_alpha = alpha;
     int best_score = -INFINITE, moves = 0, quiet_count = 0;
     Move best{};
-    Move quiets[64];
+    Move quiets[64], captures[32];
+    int capture_count = 0;
     bool skip_quiets = false;
 
     for (int i = 0; i < ml.size(); i++) {
@@ -444,10 +447,12 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
             if (pv_node) update_pv(ply, m);
             if (score >= beta) {
                 if (quiet) record_cutoff(m, quiets, quiet_count, depth, ply, prev);
+                record_captures(m, captures, capture_count, depth);
                 break;
             }
         }
         if (quiet && quiet_count < 64) quiets[quiet_count++] = m;
+        else if (m.is_tactical() && !m.is_promo() && capture_count < 32) captures[capture_count++] = m;
     }
 
     if (moves == 0) return !excluded.is_null() ? alpha : in_check ? -(MATE - ply) : 0;
@@ -477,6 +482,12 @@ void Search::record_cutoff(Move best, const Move* tried, int tried_count, int de
     };
     update(best, bonus);
     for (int i = 0; i < tried_count; i++) update(tried[i], -bonus);
+}
+
+void Search::record_captures(Move best, const Move* tried, int tried_count, int depth) {
+    const int bonus = std::min(16 * depth * depth + 32 * depth, 2000);
+    if (best.is_tactical() && !best.is_promo()) update_history(capture_history(best), bonus);
+    for (int i = 0; i < tried_count; i++) update_history(capture_history(tried[i]), -bonus);
 }
 
 // Captures and promotions, or all moves in check.
@@ -550,7 +561,7 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
     return best_score;
 }
 
-void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const {
+void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) {
     const Move counter = prev.is_null() ? NULL_MOVE : countermove[prev.from()][prev.to()];
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml[i];
@@ -558,7 +569,8 @@ void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply
         else if (m.is_promo())
             scores[i] = m.promo() == QUEEN && see(pos, m) >= 0 ? ORDER_PROMO : ORDER_BAD + PV[m.promo()];
         else if (m.is_tactical())
-            scores[i] = (see_not_losing(pos, m) ? ORDER_CAPTURE : ORDER_BAD) + mvv_lva(pos, m);
+            scores[i] = (see_not_losing(pos, m) ? ORDER_CAPTURE : ORDER_BAD) + mvv_lva(pos, m)
+                      + capture_history(m) / 8;
         else if (m == killers[ply][0]) scores[i] = ORDER_KILLER_1;
         else if (m == killers[ply][1]) scores[i] = ORDER_KILLER_2;
         else if (m == counter) scores[i] = ORDER_COUNTER;

@@ -69,6 +69,8 @@ struct Search {
     // Continuation history, by the moves one and two plies back.
     static constexpr int CONT_SIZE = 12 * 64;
     std::vector<int16_t> cont_hist = std::vector<int16_t>(CONT_SIZE * CONT_SIZE);
+    // [piece][to][captured type]
+    int capture_hist[12][64][6]{};
     // piece * 64 + to of the move made at each ply, -1 for a null move
     int move_key[MAX_PLY + 1]{};
     // Static eval by ply, NO_EVAL in check.
@@ -82,6 +84,10 @@ struct Search {
     }
 
     [[nodiscard]] int quiet_history(Move m, int ply) const;
+    [[nodiscard]] int& capture_history(Move m) {
+        const PieceType victim = m.is_ep() ? PAWN : type_of(pos.get_piece(m.to()));
+        return capture_hist[pos.get_piece(m.from()) - 1][m.to()][victim];
+    }
 
     [[nodiscard]] int static_eval() const;
 
@@ -114,8 +120,9 @@ private:
 
     bool should_abort();
     void update_pv(int ply, Move m);
-    void score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const;
+    void score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev);
     void record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev);
+    void record_captures(Move best, const Move* tried, int tried_count, int depth);
     [[nodiscard]] int key_of(Move m) const { return (pos.get_piece(m.from()) - 1) * 64 + m.to(); }
     // Start of the continuation row for the move `back` plies ago, or -1.
     [[nodiscard]] int cont_base(int ply, int back) const {
