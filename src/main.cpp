@@ -1,3 +1,4 @@
+#include "datagen.h"
 #include "movegen.h"
 #include "uci.h"
 #include <chrono>
@@ -70,13 +71,24 @@ int main(int argc, char* argv[]) {
     if (arg == "bench" || arg == "--bench" || arg == "-b") return run_bench();
     if (arg == "--perft" || arg == "-p")
         return run_perft(argc > 2 ? std::atoi(argv[2]) : 5, argc > 3 ? argv[3] : UCIEngine::START_FEN);
+    if (arg == "datagen" && argc >= 4) {
+        DatagenOptions opt;
+        opt.out_path = argv[2];
+        opt.positions = std::strtoull(argv[3], nullptr, 10);
+        if (argc > 4) opt.threads = std::atoi(argv[4]);
+        if (argc > 5) opt.nodes = std::strtoull(argv[5], nullptr, 10);
+        if (argc > 6) opt.eval_file = argv[6];
+        return run_datagen(opt);
+    }
     if (!arg.empty()) {
         const bool help = arg == "--help" || arg == "-h";
         (help ? std::cout : std::cerr)
             << "Usage:\n"
                "  klystron                        UCI mode\n"
                "  klystron bench                  fixed-depth benchmark\n"
-               "  klystron --perft <depth> [fen]  move-generation node count\n";
+               "  klystron --perft <depth> [fen]  move-generation node count\n"
+               "  klystron datagen <file> <positions> [threads] [nodes] [network]\n"
+               "                                  self-play positions for training\n";
         return help ? 0 : 1;
     }
     auto engine = std::make_unique<UCIEngine>();

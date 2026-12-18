@@ -190,6 +190,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
 
 bool Search::time_to_stop(int depth, int score, int score_drop, int iter_ms,
                           bool fail_low, int stability, int mate_streak) const {
+    if (soft_node_limit && nodes >= soft_node_limit) return true;
     if (!tm.timed_game) return tm.should_stop(nodes);
 
     // Forced move: bank the time.

@@ -30,8 +30,9 @@ struct Search {
     // Called after each iteration, for info lines.
     std::function<void(const SearchResult&)> on_iteration;
 
-    // 0 = no limit
+    // 0 = no limit. The soft limit is checked between iterations.
     uint64_t node_limit = 0;
+    uint64_t soft_node_limit = 0;
 
     // Network evaluation; the HCE is used when it is off or not loaded.
     NNUE nnue{MAX_PLY + 32};

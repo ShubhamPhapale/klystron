@@ -18,6 +18,7 @@ find_package(Threads REQUIRED)
 # Everything but main(), shared with the tests.
 add_library(klystron_core STATIC
     src/board.cpp
+    src/datagen.cpp
     src/eval.cpp
     src/fathom.cpp
     src/movegen.cpp
