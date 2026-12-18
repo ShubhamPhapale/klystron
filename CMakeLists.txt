@@ -19,14 +19,16 @@ find_package(Threads REQUIRED)
 add_library(klystron_core STATIC
     src/board.cpp
     src/eval.cpp
+    src/fathom.cpp
     src/movegen.cpp
     src/search.cpp
     src/see.cpp
+    src/syzygy.cpp
     src/timeman.cpp
     src/tt.cpp
     src/uci.cpp
 )
-target_include_directories(klystron_core PUBLIC src)
+target_include_directories(klystron_core PUBLIC src PRIVATE src/fathom)
 target_link_libraries(klystron_core PUBLIC Threads::Threads)
 target_compile_options(klystron_core PUBLIC -Wall -Wextra -Wshadow)
 if(WITH_SANITIZER)

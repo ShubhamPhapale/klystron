@@ -4,7 +4,7 @@ ARCH     ?= native
 
 SOURCES  := $(wildcard src/*.cpp)
 HEADERS  := $(wildcard src/*.h)
-CXXFLAGS := -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wshadow -pthread
+CXXFLAGS := -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wshadow -pthread -Isrc/fathom
 LDFLAGS  := -pthread
 
 # ARCH=x86-64-v3 for AVX2, x86-64-v2 for older x86 CPUs.

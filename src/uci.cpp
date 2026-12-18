@@ -1,4 +1,5 @@
 #include "uci.h"
+#include "syzygy.h"
 #include <algorithm>
 #include <chrono>
 #include <climits>
@@ -44,6 +45,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
              "option name MoveOverhead type spin default 100 min 0 max 10000\n"
              "option name Threads type spin default 1 min 1 max " + std::to_string(MAX_THREADS) + "\n"
              "option name Clear Hash type button\n"
+             "option name SyzygyPath type string default <empty>\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -145,6 +147,16 @@ void UCIEngine::parse_go(std::istringstream& iss) {
         soft = std::clamp(static_cast<int>(soft * TimeManager::position_stretch(pos)), 1, hard);
     }
 
+    // In the tablebases the root move is known. go infinite still searches,
+    // since it may not answer before stop.
+    int wdl = syzygy::DRAW;
+    if (const Move tb = infinite ? NULL_MOVE : syzygy::probe_root(pos, wdl); !tb.is_null()) {
+        const int score = wdl == syzygy::WIN ? Search::TB_WIN : wdl == syzygy::LOSS ? -Search::TB_WIN : 0;
+        send("info depth 1 score cp " + std::to_string(score) + " nodes 0 pv " + tb.to_uci());
+        send("bestmove " + tb.to_uci());
+        return;
+    }
+
     // Set up everything before the worker starts. Clearing the stop flag here
     // means a stop right after go is not lost.
     search.pos = pos;
@@ -208,6 +220,10 @@ void UCIEngine::parse_setoption(std::istringstream& iss) {
     else if (name == "MoveOverhead" && numeric) search.tm.move_overhead = std::clamp(n, 0, 10000);
     else if (name == "Threads" && numeric) set_threads(std::clamp(n, 1, MAX_THREADS));
     else if (name == "Clear Hash") search.tt.clear();
+    else if (name == "SyzygyPath") {
+        const int n_pieces = syzygy::init(value.empty() ? "<empty>" : value);
+        send("info string Syzygy tables for up to " + std::to_string(n_pieces) + " pieces");
+    }
 }
 
 void UCIEngine::set_threads(int n) {

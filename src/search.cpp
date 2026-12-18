@@ -1,5 +1,6 @@
 #include "search.h"
 #include "see.h"
+#include "syzygy.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -308,6 +309,22 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
             return tt_score;
     }
 
+    // Tablebases. Cursed wins and blessed losses count as draws. Without a
+    // cutoff the result still bounds the score.
+    int tb_floor = -INFINITE, tb_cap = INFINITE;
+    if (excluded.is_null() && pos.halfmove == 0 && syzygy::largest()) {
+        const int wdl = syzygy::probe_wdl(pos);
+        if (wdl != syzygy::FAILED) {
+            const int s = wdl == syzygy::WIN ? TB_WIN - ply : wdl == syzygy::LOSS ? -TB_WIN + ply : 0;
+            const uint8_t b = s > 0 ? TT_LOWER : s < 0 ? TT_UPPER : TT_EXACT;
+            if (b == TT_EXACT || (b == TT_LOWER ? s >= beta : s <= alpha)) {
+                tt.store(pos.zobrist_hash, NULL_MOVE, TranspositionTable::score_to_tt(s, ply), depth + 6, b);
+                return s;
+            }
+            (b == TT_LOWER ? tb_floor : tb_cap) = s;
+        }
+    }
+
     // Stored at PV nodes too, or the improving check reads stale values.
     const int raw_eval = in_check ? NO_EVAL : static_eval();
     eval_stack[ply] = raw_eval;
@@ -434,6 +451,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     }
 
     if (moves == 0) return !excluded.is_null() ? alpha : in_check ? -(MATE - ply) : 0;
+    best_score = std::clamp(best_score, tb_floor, tb_cap);
 
     if (excluded.is_null()) {
         const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;

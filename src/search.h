@@ -38,6 +38,7 @@ struct Search {
     static constexpr int RFP_MARGIN = 70;     // per ply
     static constexpr int RAZOR_MARGIN = 250;  // per ply
     static constexpr int HIST_MAX = 16384;
+    static constexpr int TB_WIN = TranspositionTable::MATE_BOUND - 2 * MAX_PLY;
 
     // The caller clears the flag before each search, not search() itself, so a
     // stop sent right after go is not lost.
