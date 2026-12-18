@@ -1,5 +1,6 @@
 #include "tt.h"
 #include <algorithm>
+#include <new>
 
 namespace ce {
 
@@ -7,7 +8,15 @@ void TranspositionTable::resize(int mb) {
     const size_t fit = static_cast<size_t>(std::max(mb, 1)) * 1024 * 1024 / sizeof(Cluster);
     size_t n = 1;
     while (n * 2 <= fit) n *= 2;
-    clusters.assign(n, Cluster{});
+    clusters = {};  // free the old table first
+    for (;; n /= 2) {
+        try {
+            clusters.assign(n, Cluster{});
+            break;
+        } catch (const std::bad_alloc&) {
+            if (n == 1) throw;
+        }
+    }
     generation = 1;
 }
 

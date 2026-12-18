@@ -43,6 +43,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
              + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
              "option name MoveOverhead type spin default 100 min 0 max 10000\n"
              "option name Threads type spin default 1 min 1 max 1\n"
+             "option name Clear Hash type button\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -179,13 +180,18 @@ void UCIEngine::emit_info(const SearchResult& r) {
     send(out.str());
 }
 
+// setoption name <name> [value <value>]; both may contain spaces.
 void UCIEngine::parse_setoption(std::istringstream& iss) {
-    std::string token, name;
-    int value = 0;
-    iss >> token >> name >> token;  // "name <id> value"
-    if (!(iss >> value)) return;
-    if (name == "Hash") search.set_tt_size(std::clamp(value, 1, MAX_HASH_MB));
-    else if (name == "MoveOverhead") search.tm.move_overhead = std::clamp(value, 0, 10000);
+    std::string token, name, value;
+    iss >> token;
+    while (iss >> token && token != "value") name += (name.empty() ? "" : " ") + token;
+    while (iss >> token) value += (value.empty() ? "" : " ") + token;
+
+    int n = 0;
+    const bool numeric = !value.empty() && (std::istringstream(value) >> n);
+    if (name == "Hash" && numeric) search.set_tt_size(std::clamp(n, 1, MAX_HASH_MB));
+    else if (name == "MoveOverhead" && numeric) search.tm.move_overhead = std::clamp(n, 0, 10000);
+    else if (name == "Clear Hash") search.tt.clear();
     // Threads is accepted but fixed at 1.
 }
 

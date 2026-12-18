@@ -893,6 +893,20 @@ TEST(test_search_honors_early_stop) {
     ASSERT_FALSE(r.best_move.is_null());
 }
 
+TEST(test_setoption_names) {
+    auto e = std::make_unique<UCIEngine>();
+    std::istringstream hash("name Hash value 2");
+    e->parse_setoption(hash);
+    ASSERT_EQ(e->search.tt.clusters.size(), size_t(2 * 1024 * 1024 / 64));
+    e->search.tt.store(42, NULL_MOVE, 7, 3, TT_EXACT);
+    std::istringstream clear("name Clear Hash");
+    e->parse_setoption(clear);
+    ASSERT_TRUE(e->search.tt.probe(42) == nullptr);
+    std::istringstream overhead("name MoveOverhead value 250");
+    e->parse_setoption(overhead);
+    ASSERT_EQ(e->search.tm.move_overhead, 250);
+}
+
 TEST(test_search_node_limit) {
     auto s = make_search(UCIEngine::START_FEN);
     s->node_limit = 5000;
@@ -996,6 +1010,7 @@ int main() {
     RUN_TEST(test_search_game_over_roots);
     RUN_TEST(test_search_honors_early_stop);
     RUN_TEST(test_search_node_limit);
+    RUN_TEST(test_setoption_names);
 
     std::cout << "\n==================\n";
     std::cout << tests_passed << " passed, " << tests_failed << " failed\n";

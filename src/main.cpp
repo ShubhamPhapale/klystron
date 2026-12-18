@@ -66,7 +66,7 @@ int run_perft(int depth, const std::string& fen) {
 
 int main(int argc, char* argv[]) {
     const std::string arg = argc > 1 ? argv[1] : "";
-    if (arg == "--bench" || arg == "-b") return run_bench();
+    if (arg == "bench" || arg == "--bench" || arg == "-b") return run_bench();
     if (arg == "--perft" || arg == "-p")
         return run_perft(argc > 2 ? std::atoi(argv[2]) : 5, argc > 3 ? argv[3] : UCIEngine::START_FEN);
     if (!arg.empty()) {
@@ -74,7 +74,7 @@ int main(int argc, char* argv[]) {
         (help ? std::cout : std::cerr)
             << "Usage:\n"
                "  klystron                        UCI mode\n"
-               "  klystron --bench                fixed-depth benchmark\n"
+               "  klystron bench                  fixed-depth benchmark\n"
                "  klystron --perft <depth> [fen]  move-generation node count\n";
         return help ? 0 : 1;
     }

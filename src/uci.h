@@ -9,7 +9,7 @@ namespace ce {
 
 struct UCIEngine {
     static constexpr const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    static constexpr int DEFAULT_HASH_MB = 16, MAX_HASH_MB = 512;
+    static constexpr int DEFAULT_HASH_MB = 16, MAX_HASH_MB = 65536;
 
     Search search;
     Position pos;
