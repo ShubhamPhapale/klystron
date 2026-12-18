@@ -214,6 +214,7 @@ bool Search::time_to_stop(int depth, int score, int score_drop, int iter_ms,
 
 // best_out stays null on a fail low.
 int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_out) {
+    root_depth = depth;
     seldepth = 0;
     pv_len[0] = 0;
     best_out = NULL_MOVE;
@@ -269,8 +270,10 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     return best_score;
 }
 
-// prev is the move that led here, null after a null move.
-int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null) {
+// prev is the move that led here, null after a null move. excluded is the TT
+// move during a singular search.
+int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null,
+                    Move excluded) {
     pv_len[ply] = 0;
     if (should_abort()) return 0;
 
@@ -292,12 +295,13 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     if (in_check) depth++;  // check extension
 
     Move tt_move{};
-    int tt_score = 0;
-    const TTEntry* tte = tt.probe(pos.zobrist_hash);
+    int tt_score = 0, tt_depth = 0;
+    const TTEntry* tte = excluded.is_null() ? tt.probe(pos.zobrist_hash) : nullptr;
     uint8_t tt_bound = TT_EXACT;
     if (tte) {
         tt_move = tte->move;
         tt_score = TranspositionTable::score_from_tt(tte->score, ply);
+        tt_depth = tte->depth;
         tt_bound = tte->bound();
         if (!pv_node && tte->depth >= depth
             && (tt_bound == TT_EXACT || (tt_bound == TT_LOWER ? tt_score >= beta : tt_score <= alpha)))
@@ -315,7 +319,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
         && (tt_bound == TT_EXACT || (tt_bound == TT_LOWER ? tt_score > eval : tt_score < eval)))
         eval = tt_score;
 
-    if (!pv_node && !in_check && std::abs(beta) < MATE_BOUND) {
+    if (!pv_node && !in_check && excluded.is_null() && std::abs(beta) < MATE_BOUND) {
         // Reverse futility pruning
         if (depth <= 6 && eval - RFP_MARGIN * (depth - improving) >= beta) return eval;
 
@@ -338,7 +342,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     }
 
     // Internal iterative reduction
-    if (depth >= 5 && tt_move.is_null() && !in_check) depth--;
+    if (depth >= 5 && tt_move.is_null() && !in_check && excluded.is_null()) depth--;
 
     MoveList ml;
     MoveGen::generate(pos, ml);
@@ -353,6 +357,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
 
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
+        if (m == excluded) continue;
         const bool quiet = is_quiet(m);
         const int hist = quiet ? quiet_history(m, ply) : 0;
 
@@ -369,6 +374,18 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
                 continue;
             }
         }
+
+        // Singular extension: extend the TT move if nothing else comes close.
+        int extension = 0;
+        if (m == tt_move && depth >= 8 && excluded.is_null() && ply < 2 * root_depth
+            && tt_depth >= depth - 3 && tt_bound != TT_UPPER && std::abs(tt_score) < MATE_BOUND) {
+            const int s_beta = tt_score - 2 * depth;
+            const int s = negamax((depth - 1) / 2, s_beta - 1, s_beta, ply, false, prev, false, m);
+            if (aborted) return 0;
+            if (s < s_beta) extension = 1;
+            else if (s_beta >= beta) return s_beta;  // multi-cut
+        }
+        const int new_depth = depth - 1 + extension;
 
         move_key[ply] = key_of(m);
         Undo u;
@@ -387,7 +404,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
 
         int score;
         if (moves == 1) {
-            score = -negamax(depth - 1, -beta, -alpha, ply + 1, pv_node, m);
+            score = -negamax(new_depth, -beta, -alpha, ply + 1, pv_node, m);
         } else {
             int r = 0;
             if (depth >= 3 && moves > (pv_node ? 4 : 2) && quiet && !in_check) {
@@ -395,10 +412,10 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
                   - hist / 8000;
                 r = std::clamp(r, 0, depth - 2);
             }
-            score = -negamax(depth - 1 - r, -alpha - 1, -alpha, ply + 1, false, m);
-            if (r && score > alpha) score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1, false, m);
+            score = -negamax(new_depth - r, -alpha - 1, -alpha, ply + 1, false, m);
+            if (r && score > alpha) score = -negamax(new_depth, -alpha - 1, -alpha, ply + 1, false, m);
             if (pv_node && score > alpha && score < beta)
-                score = -negamax(depth - 1, -beta, -alpha, ply + 1, true, m);
+                score = -negamax(new_depth, -beta, -alpha, ply + 1, true, m);
         }
         unmake(m, u);
         if (aborted) return 0;
@@ -416,10 +433,12 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
         if (quiet && quiet_count < 64) quiets[quiet_count++] = m;
     }
 
-    if (moves == 0) return in_check ? -(MATE - ply) : 0;
+    if (moves == 0) return !excluded.is_null() ? alpha : in_check ? -(MATE - ply) : 0;
 
-    const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
-    tt.store(pos.zobrist_hash, best, TranspositionTable::score_to_tt(best_score, ply), depth, bound);
+    if (excluded.is_null()) {
+        const uint8_t bound = best_score >= beta ? TT_LOWER : best_score > orig_alpha ? TT_EXACT : TT_UPPER;
+        tt.store(pos.zobrist_hash, best, TranspositionTable::score_to_tt(best_score, ply), depth, bound);
+    }
     return best_score;
 }
 

@@ -92,6 +92,7 @@ private:
     uint64_t nodes = 0;
     std::atomic<uint64_t> node_count{0};  // nodes, readable from other threads
     int seldepth = 0;
+    int root_depth = 0;
 
     // For time management.
     int root_legal_moves = 0;
@@ -106,7 +107,8 @@ private:
     void unmake(Move m, const Undo& u);
 
     int root_search(int depth, int alpha, int beta, Move first, Move& best_out);
-    int negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null = true);
+    int negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move prev, bool allow_null = true,
+                Move excluded = NULL_MOVE);
     int quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node);
 
     bool should_abort();
