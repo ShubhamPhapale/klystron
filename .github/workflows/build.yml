@@ -40,7 +40,8 @@ jobs:
           install: make mingw-w64-clang-x86_64-clang
       - name: Build
         run: |
-          name=klystron-${GITHUB_REF_NAME#v}-${{ matrix.target }}-${{ matrix.arch || 'arm64' }}
+          ref=${GITHUB_REF_NAME#v}
+          name=klystron-${ref//\//-}-${{ matrix.target }}-${{ matrix.arch || 'arm64' }}
           ldflags=-pthread
           [ "${{ matrix.target }}" != macos ] && ldflags="$ldflags -static"
           [ "${{ matrix.target }}" = windows ] && name=$name.exe
