@@ -68,4 +68,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
             --title "Klystron ${GITHUB_REF_NAME#v}" \
-            --notes "x86-64-v3 needs AVX2 (most CPUs since 2013), x86-64-v2 needs POPCNT, x86-64 runs anywhere."
+            --notes "x86-64-v3 needs AVX2. x86-64-v2 needs POPCNT. x86-64 runs on any 64-bit CPU."
