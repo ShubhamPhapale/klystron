@@ -65,14 +65,22 @@ struct Search {
     int history[2][64][64]{};
     // Quiet replies that refuted the opponent's [from][to].
     Move countermove[64][64]{};
+    // Continuation history, by the moves one and two plies back.
+    static constexpr int CONT_SIZE = 12 * 64;
+    std::vector<int16_t> cont_hist = std::vector<int16_t>(CONT_SIZE * CONT_SIZE);
+    // piece * 64 + to of the move made at each ply, -1 for a null move
+    int move_key[MAX_PLY + 1]{};
     // Static eval by ply, NO_EVAL in check.
     static constexpr int NO_EVAL = -INFINITE;
     int eval_stack[MAX_PLY + 1]{};
 
     // History gravity: stays within +-HIST_MAX.
-    static void update_history(int& entry, int bonus) {
+    template <typename T>
+    static void update_history(T& entry, int bonus) {
         entry += bonus - entry * (bonus < 0 ? -bonus : bonus) / HIST_MAX;
     }
+
+    [[nodiscard]] int quiet_history(Move m, int ply) const;
 
     [[nodiscard]] int static_eval() const;
 
@@ -105,6 +113,11 @@ private:
     void update_pv(int ply, Move m);
     void score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const;
     void record_cutoff(Move best, const Move* tried, int tried_count, int depth, int ply, Move prev);
+    [[nodiscard]] int key_of(Move m) const { return (pos.get_piece(m.from()) - 1) * 64 + m.to(); }
+    // Start of the continuation row for the move `back` plies ago, or -1.
+    [[nodiscard]] int cont_base(int ply, int back) const {
+        return ply >= back && move_key[ply - back] >= 0 ? move_key[ply - back] * CONT_SIZE : -1;
+    }
     void publish(int depth, int score, Move best);
     [[nodiscard]] bool time_to_stop(int depth, int score, int score_drop, int iter_ms,
                                     bool fail_low, int stability, int mate_streak) const;

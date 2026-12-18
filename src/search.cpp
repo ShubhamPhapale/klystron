@@ -39,7 +39,16 @@ void Search::clear() {
     std::memset(history, 0, sizeof(history));
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     for (auto& row : countermove) for (Move& m : row) m = NULL_MOVE;
+    std::fill(cont_hist.begin(), cont_hist.end(), 0);
     for (int& e : eval_stack) e = NO_EVAL;
+}
+
+int Search::quiet_history(Move m, int ply) const {
+    int h = history[pos.side_to_move][m.from()][m.to()];
+    const int key = key_of(m);
+    for (int back = 1; back <= 2; back++)
+        if (const int b = cont_base(ply, back); b >= 0) h += cont_hist[b + key];
+    return h;
 }
 
 int Search::static_eval() const {
@@ -104,6 +113,7 @@ void Search::publish(int depth, int score, Move best) {
 SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhead, bool timer_started) {
     // Keep half the history. Killers belong to the old tree.
     for (auto& side : history) for (auto& row : side) for (int& h : row) h /= 2;
+    for (int16_t& h : cont_hist) h /= 2;
     for (auto& k : killers) k[0] = k[1] = NULL_MOVE;
     aborted = false;
     nodes = 0;
@@ -221,6 +231,7 @@ int Search::root_search(int depth, int alpha, int beta, Move first, Move& best_o
     int best_score = -INFINITE, moves = 0;
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
+        move_key[0] = key_of(m);
         Undo u;
         if (!make(m, u)) continue;
         moves++;
@@ -315,6 +326,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
         // Null move pruning, not in pawn endings.
         if (allow_null && depth >= 3 && eval >= beta && pos.non_pawn_pieces(pos.side_to_move)) {
             const int r = 3 + depth / 4 + std::min((eval - beta) / 200, 3);
+            move_key[ply] = -1;
             const Undo u = pos.make_null();
             pos.record_barrier();
             const int score = -negamax(depth - 1 - r, -beta, -beta + 1, ply + 1, false, NULL_MOVE, false);
@@ -334,7 +346,6 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     score_moves(ml, scores, tt_move, ply, prev);
 
     const int orig_alpha = alpha;
-    const Color us = pos.side_to_move;
     int best_score = -INFINITE, moves = 0, quiet_count = 0;
     Move best{};
     Move quiets[64];
@@ -343,7 +354,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml.pick(i, scores);
         const bool quiet = is_quiet(m);
-        const int hist = quiet ? history[us][m.from()][m.to()] : 0;
+        const int hist = quiet ? quiet_history(m, ply) : 0;
 
         // Shallow pruning, once we are not getting mated.
         if (!pv_node && !in_check && best_score > -MATE_BOUND) {
@@ -359,6 +370,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
             }
         }
 
+        move_key[ply] = key_of(m);
         Undo u;
         if (!make(m, u)) continue;
         moves++;
@@ -380,7 +392,7 @@ int Search::negamax(int depth, int alpha, int beta, int ply, bool pv_node, Move 
             int r = 0;
             if (depth >= 3 && moves > (pv_node ? 4 : 2) && quiet && !in_check) {
                 r = lmr_reduction(depth, quiet_count + 1) + !improving - pv_node - gives_check
-                  - hist / 6000;
+                  - hist / 8000;
                 r = std::clamp(r, 0, depth - 2);
             }
             score = -negamax(depth - 1 - r, -alpha - 1, -alpha, ply + 1, false, m);
@@ -420,9 +432,14 @@ void Search::record_cutoff(Move best, const Move* tried, int tried_count, int de
 
     auto& table = history[pos.side_to_move];
     const int bonus = std::min(16 * depth * depth + 32 * depth, 2000);
-    update_history(table[best.from()][best.to()], bonus);
-    for (int i = 0; i < tried_count; i++)
-        update_history(table[tried[i].from()][tried[i].to()], -bonus);
+    auto update = [&](Move m, int b) {
+        update_history(table[m.from()][m.to()], b);
+        for (int back = 1; back <= 2; back++)
+            if (const int base = cont_base(ply, back); base >= 0)
+                update_history(cont_hist[base + key_of(m)], b);
+    };
+    update(best, bonus);
+    for (int i = 0; i < tried_count; i++) update(tried[i], -bonus);
 }
 
 // Captures and promotions, or all moves in check.
@@ -474,6 +491,7 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
             }
             if (!see_not_losing(pos, m)) continue;
         }
+        move_key[ply] = key_of(m);
         Undo u;
         if (!make(m, u)) continue;
         moves++;
@@ -496,7 +514,6 @@ int Search::quiescence(int alpha, int beta, int ply, int q_ply, bool pv_node) {
 }
 
 void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply, Move prev) const {
-    const auto& hist = history[pos.side_to_move];
     const Move counter = prev.is_null() ? NULL_MOVE : countermove[prev.from()][prev.to()];
     for (int i = 0; i < ml.size(); i++) {
         const Move m = ml[i];
@@ -508,7 +525,7 @@ void Search::score_moves(const MoveList& ml, int scores[], Move tt_move, int ply
         else if (m == killers[ply][0]) scores[i] = ORDER_KILLER_1;
         else if (m == killers[ply][1]) scores[i] = ORDER_KILLER_2;
         else if (m == counter) scores[i] = ORDER_COUNTER;
-        else scores[i] = hist[m.from()][m.to()];
+        else scores[i] = quiet_history(m, ply);
     }
 }
 
