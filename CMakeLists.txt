@@ -9,11 +9,9 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-# -O2 is set below. -O3 hangs the search on Apple Silicon.
-set(CMAKE_CXX_FLAGS_RELEASE "-DNDEBUG")
-
 # UBSan only: ASan deadlocks at startup on macOS.
 option(WITH_SANITIZER "Build with UndefinedBehaviorSanitizer" OFF)
+option(NATIVE "Optimize for this CPU" ON)
 
 find_package(Threads REQUIRED)
 
@@ -35,8 +33,8 @@ if(WITH_SANITIZER)
     target_compile_options(klystron_core PUBLIC -O1 -g -fno-omit-frame-pointer
                            -fsanitize=undefined -fno-sanitize-recover=undefined)
     target_link_options(klystron_core PUBLIC -fsanitize=undefined)
-else()
-    target_compile_options(klystron_core PUBLIC -O2)
+elseif(NATIVE)
+    target_compile_options(klystron_core PUBLIC -march=native)
 endif()
 
 add_executable(klystron src/main.cpp)
