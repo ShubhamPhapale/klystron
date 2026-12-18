@@ -38,7 +38,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
     iss >> command;
 
     if (command == "uci") {
-        send("id name klystron\n"
+        send(std::string("id name Klystron ") + VERSION + "\n"
              "id author Shubham Phapale\n"
              "option name Hash type spin default " + std::to_string(DEFAULT_HASH_MB)
              + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
