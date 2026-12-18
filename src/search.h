@@ -21,7 +21,8 @@ struct SearchResult {
 
 struct Search {
     Position pos;
-    TranspositionTable tt;
+    TranspositionTable own_tt;
+    TranspositionTable& tt;  // helper threads share the main thread's table
     SearchResult result;
     TimeManager tm;
 
@@ -44,7 +45,11 @@ struct Search {
     void clear_stop() { stop_flag.store(false, std::memory_order_relaxed); }
     [[nodiscard]] bool stop_requested() const { return stop_flag.load(std::memory_order_relaxed); }
 
+    Search() : tt(own_tt) {}
+    explicit Search(TranspositionTable& shared) : tt(shared) {}
+
     void set_tt_size(int mb) { tt.resize(mb); }
+    [[nodiscard]] uint64_t nodes_searched() const { return node_count.load(std::memory_order_relaxed); }
 
     // Everything but the TT.
     void clear();
@@ -77,6 +82,7 @@ private:
     std::atomic<bool> stop_flag{false};
     bool aborted = false;
     uint64_t nodes = 0;
+    std::atomic<uint64_t> node_count{0};  // nodes, readable from other threads
     int seldepth = 0;
 
     // For time management.

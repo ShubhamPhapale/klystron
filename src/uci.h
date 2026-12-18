@@ -1,17 +1,20 @@
 #pragma once
 #include "search.h"
 #include <iosfwd>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace ce {
 
 struct UCIEngine {
     static constexpr const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    static constexpr int DEFAULT_HASH_MB = 16, MAX_HASH_MB = 65536;
+    static constexpr int DEFAULT_HASH_MB = 16, MAX_HASH_MB = 65536, MAX_THREADS = 256;
 
     Search search;
+    std::vector<std::unique_ptr<Search>> helpers;
     Position pos;
 
     UCIEngine();
@@ -34,6 +37,7 @@ private:
     void apply_moves(std::istringstream& iss);
     void parse_go(std::istringstream& iss);
     void emit_info(const SearchResult& r);
+    void set_threads(int n);
 };
 
 } // namespace ce

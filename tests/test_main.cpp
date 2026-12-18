@@ -905,6 +905,10 @@ TEST(test_setoption_names) {
     std::istringstream overhead("name MoveOverhead value 250");
     e->parse_setoption(overhead);
     ASSERT_EQ(e->search.tm.move_overhead, 250);
+    std::istringstream threads("name Threads value 3");
+    e->parse_setoption(threads);
+    ASSERT_EQ(e->helpers.size(), size_t(2));
+    ASSERT_TRUE(&e->helpers[0]->tt == &e->search.tt);
 }
 
 TEST(test_search_node_limit) {

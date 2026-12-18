@@ -42,7 +42,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
              "option name Hash type spin default " + std::to_string(DEFAULT_HASH_MB)
              + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
              "option name MoveOverhead type spin default 100 min 0 max 10000\n"
-             "option name Threads type spin default 1 min 1 max 1\n"
+             "option name Threads type spin default 1 min 1 max " + std::to_string(MAX_THREADS) + "\n"
              "option name Clear Hash type button\n"
              "uciok");
     } else if (command == "isready") {
@@ -61,6 +61,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
     } else if (command == "ucinewgame") {
         stop_search();
         search.clear();
+        for (auto& h : helpers) h->clear();
         search.tt.clear();
         set_root(START_FEN);
     } else if (command == "quit") {
@@ -152,20 +153,34 @@ void UCIEngine::parse_go(std::istringstream& iss) {
     search.tm.timed_game = is_clock;
     search.on_iteration = [this](const SearchResult& r) { emit_info(r); };
     search.clear_stop();
+    search.tt.new_search();
+    for (auto& h : helpers) {
+        h->pos = pos;
+        h->tm.start_time = go_start;
+        h->clear_stop();
+    }
 
     const int max_depth = depth > 0 ? depth : Search::MAX_PLY;
     search_thread = std::thread([this, max_depth, soft, hard, overhead, infinite] {
+        // Lazy SMP: helpers search the same root and only share the TT.
+        std::vector<std::thread> workers;
+        for (auto& h : helpers)
+            workers.emplace_back([&h] { h->search(Search::MAX_PLY, INT_MAX, INT_MAX, 0, true); });
         const SearchResult res = search.search(max_depth, soft, hard, overhead, true);
         // go infinite waits for stop
         while (infinite && !search.stop_requested())
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        for (auto& h : helpers) h->stop();
+        for (auto& w : workers) w.join();
         send("bestmove " + (res.best_move.is_null() ? "0000" : res.best_move.to_uci()));
     });
 }
 
 void UCIEngine::emit_info(const SearchResult& r) {
     const int ms = search.tm.elapsed_ms();
-    const uint64_t nps = ms > 0 ? r.nodes * 1000 / static_cast<uint64_t>(ms) : 0;
+    uint64_t nodes = r.nodes;
+    for (const auto& h : helpers) nodes += h->nodes_searched();
+    const uint64_t nps = ms > 0 ? nodes * 1000 / static_cast<uint64_t>(ms) : 0;
     const int abs_score = r.score < 0 ? -r.score : r.score;
     std::ostringstream out;
     out << "info depth " << r.depth << " seldepth " << r.seldepth << " score ";
@@ -175,7 +190,7 @@ void UCIEngine::emit_info(const SearchResult& r) {
     } else {
         out << "cp " << r.score;
     }
-    out << " nodes " << r.nodes << " nps " << nps << " time " << ms << " pv";
+    out << " nodes " << nodes << " nps " << nps << " time " << ms << " pv";
     for (Move m : r.pv) out << ' ' << m.to_uci();
     send(out.str());
 }
@@ -191,8 +206,16 @@ void UCIEngine::parse_setoption(std::istringstream& iss) {
     const bool numeric = !value.empty() && (std::istringstream(value) >> n);
     if (name == "Hash" && numeric) search.set_tt_size(std::clamp(n, 1, MAX_HASH_MB));
     else if (name == "MoveOverhead" && numeric) search.tm.move_overhead = std::clamp(n, 0, 10000);
+    else if (name == "Threads" && numeric) set_threads(std::clamp(n, 1, MAX_THREADS));
     else if (name == "Clear Hash") search.tt.clear();
-    // Threads is accepted but fixed at 1.
+}
+
+void UCIEngine::set_threads(int n) {
+    helpers.clear();
+    for (int i = 1; i < n; i++) {
+        helpers.push_back(std::make_unique<Search>(search.tt));
+        helpers.back()->clear();
+    }
 }
 
 } // namespace ce

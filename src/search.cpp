@@ -58,6 +58,7 @@ int Search::lmr_reduction(int depth, int moves_searched) {
 }
 
 bool Search::should_abort() {
+    node_count.store(nodes, std::memory_order_relaxed);
     if (aborted) return true;
     // Always finish depth 1, so there is a move to play.
     if (!tm.min_depth_done) return false;
@@ -108,7 +109,6 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
     nodes = 0;
     pv_len[0] = 0;
 
-    tt.new_search();
     tm.soft_time = soft_ms;
     tm.hard_time = hard_ms;
     tm.move_overhead = move_overhead;
@@ -166,6 +166,7 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
     }
 
     result.nodes = nodes;
+    node_count.store(nodes, std::memory_order_relaxed);
     return result;
 }
 
