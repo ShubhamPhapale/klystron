@@ -220,14 +220,10 @@ bool Position::is_repetition() const {
 
 bool Position::is_insufficient_material() const {
     if (piece_type_bb[PAWN] | piece_type_bb[ROOK] | piece_type_bb[QUEEN]) return false;
-    const Bitboard w = non_pawn_pieces(WHITE), b = non_pawn_pieces(BLACK);
-    if (popcount(w) > 1 || popcount(b) > 1) return false;
-    const Bitboard wb = w & piece_type_bb[BISHOP], bb_ = b & piece_type_bb[BISHOP];
-    if (wb && bb_) {
-        auto shade = [](int s) { return (file_of(s) + rank_of(s)) & 1; };
-        return shade(lsb(wb)) == shade(lsb(bb_));
-    }
-    return true;
+    const Bitboard knights = piece_type_bb[KNIGHT], bishops = piece_type_bb[BISHOP];
+    if (knights) return popcount(knights) == 1 && !bishops;
+    constexpr Bitboard DARK = 0xAA55AA55AA55AA55ULL;
+    return !(bishops & DARK) || !(bishops & ~DARK);
 }
 
 } // namespace ce

@@ -379,7 +379,18 @@ TEST(test_board_same_color_bishop) {
     Position pos_opp;
     ASSERT_TRUE(pos_opp.set_fen("7k/8/5b2/8/8/8/2B5/K7 w - - 0 1"));
     ASSERT_TRUE(!pos_opp.is_insufficient_material());
+    // Two knights, or a minor each, can still mate.
+    for (const char* fen : {"kn6/8/1K6/3N4/8/8/8/8 w - - 0 1", "7k/8/8/8/8/8/3B4/KN6 w - - 0 1",
+                            "7k/8/8/8/8/8/8/KNN5 w - - 0 1"}) {
+        Position p;
+        ASSERT_TRUE(p.set_fen(fen));
+        ASSERT_TRUE(!p.is_insufficient_material());
+    }
+    Position bishops;
+    ASSERT_TRUE(bishops.set_fen("7k/8/5b2/8/8/8/3B4/K1B5 w - - 0 1"));
+    ASSERT_TRUE(bishops.is_insufficient_material());
 }
+
 
 // Quiescence has to see quiet promotions.
 TEST(test_movegen_quiet_promo) {
@@ -893,6 +904,14 @@ TEST(test_search_honors_early_stop) {
     ASSERT_FALSE(r.best_move.is_null());
 }
 
+// KN v KN: Nc7 is mate, not a draw.
+TEST(test_search_minor_mate) {
+    auto s = make_search("kn6/8/1K6/3N4/8/8/8/8 w - - 0 1");
+    const SearchResult r = s->search(4, 5000, 5000);
+    ASSERT_EQ(r.best_move.to_uci(), std::string("d5c7"));
+    ASSERT_EQ(r.score, MATE - 1);
+}
+
 TEST(test_setoption_names) {
     auto e = std::make_unique<UCIEngine>();
     std::istringstream hash("name Hash value 2");
@@ -1015,6 +1034,7 @@ int main() {
     RUN_TEST(test_search_honors_early_stop);
     RUN_TEST(test_search_node_limit);
     RUN_TEST(test_setoption_names);
+    RUN_TEST(test_search_minor_mate);
 
     std::cout << "\n==================\n";
     std::cout << tests_passed << " passed, " << tests_failed << " failed\n";

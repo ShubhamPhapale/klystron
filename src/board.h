@@ -99,7 +99,7 @@ struct Position {
 
     [[nodiscard]] bool is_repetition() const;
 
-    // Kings and at most a minor each, but not bishops on opposite colors.
+    // No mate is possible: a lone knight, or bishops all on one color.
     [[nodiscard]] bool is_insufficient_material() const;
 
 private:
