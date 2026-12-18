@@ -10,7 +10,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cmake -B build -DCMAKE_CXX_COMPILER=clang++ && cmake --build build -j 4
       - run: build/tests/tests
       - run: build/klystron --perft 5
@@ -32,7 +32,7 @@ jobs:
       run:
         shell: ${{ matrix.target == 'windows' && 'msys2 {0}' || 'bash' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: matrix.target == 'windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -47,7 +47,7 @@ jobs:
           make CXX=clang++ ARCH=${{ matrix.arch }} EXE=$name LDFLAGS="$ldflags"
           ./$name bench | tail -4
           mkdir dist && mv $name dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}-${{ matrix.arch || 'arm64' }}
           path: dist/*
@@ -59,7 +59,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
