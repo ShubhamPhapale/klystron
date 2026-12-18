@@ -12,3 +12,9 @@ bench/
 AGENTS.md
 lichess-bot/
 .pi/
+
+# Training
+train/target/
+train/bullet/
+train/checkpoints/
+train/*.bin

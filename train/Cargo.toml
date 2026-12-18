@@ -1,0 +1,12 @@
+[package]
+name = "klystron-train"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+bullet = { git = "https://github.com/jw1912/bullet", package = "bullet_lib", rev = "d8a6bee2654fa47c2ac826a5562d72287d703016" }
+
+[features]
+cuda = ["bullet/cuda"]
+metal = ["bullet/metal"]
