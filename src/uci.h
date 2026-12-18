@@ -29,6 +29,7 @@ struct UCIEngine {
 
 private:
     bool running = false;
+    bool chess960 = false;
     std::thread search_thread;
     std::mutex out_mutex;
 

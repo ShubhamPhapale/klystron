@@ -1,4 +1,5 @@
 #include "movegen.h"
+#include <algorithm>
 
 namespace ce {
 
@@ -45,21 +46,32 @@ void pawn_moves(const Position& pos, MoveList& ml) {
             ml.add(Move::ep(pop_lsb(p), pos.ep_square));
 }
 
+// Squares from a to b on one rank, both included.
+constexpr Bitboard span(int a, int b) {
+    return (2ULL << std::max(a, b)) - (1ULL << std::min(a, b));
+}
+
+// Both paths must be empty apart from the king and rook, and the king may not
+// pass through check. A rook that shielded the king is caught by the legality
+// check after the move.
 template <Color Us>
 void castling_moves(const Position& pos, MoveList& ml) {
     constexpr Color Them = Us == WHITE ? BLACK : WHITE;
-    constexpr int E = Us == WHITE ? SQ_E1 : SQ_E8;
-    constexpr int King = Us == WHITE ? CASTLE_WK : CASTLE_BK;
-    constexpr int Queen = Us == WHITE ? CASTLE_WQ : CASTLE_BQ;
-    if (!(pos.castling & ((1 << King) | (1 << Queen))) || pos.is_attacked(E, Them)) return;
+    constexpr int First = Us == WHITE ? CASTLE_WK : CASTLE_BK;
+    const int king = pos.king_sq[Us];
+    if (!(pos.castling & (3 << First)) || pos.is_attacked(king, Them)) return;
 
-    const Bitboard occ = pos.occupied();
-    if ((pos.castling & (1 << King)) && !(occ & (sq_bb(E + 1) | sq_bb(E + 2)))
-        && !pos.is_attacked(E + 1, Them) && !pos.is_attacked(E + 2, Them))
-        ml.add(Move::castle(E, E + 2));
-    if ((pos.castling & (1 << Queen)) && !(occ & (sq_bb(E - 1) | sq_bb(E - 2) | sq_bb(E - 3)))
-        && !pos.is_attacked(E - 1, Them) && !pos.is_attacked(E - 2, Them))
-        ml.add(Move::castle(E, E - 2));
+    for (int right = First; right < First + 2; right++) {
+        if (!(pos.castling & (1 << right))) continue;
+        const int rook = pos.castle_rook[right];
+        const int king_to = Position::castle_king_to(king, rook), rook_to = Position::castle_rook_to(king, rook);
+        const Bitboard others = pos.occupied() ^ sq_bb(king) ^ sq_bb(rook);
+        if (others & (span(king, king_to) | span(rook, rook_to))) continue;
+        bool safe = true;
+        for (Bitboard path = span(king, king_to) ^ sq_bb(king); path && safe; )
+            safe = !pos.is_attacked(pop_lsb(path), Them);
+        if (safe) ml.add(Move::castle(king, rook));
+    }
 }
 
 template <Color Us, bool CapturesOnly>

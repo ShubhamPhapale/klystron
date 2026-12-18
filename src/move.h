@@ -53,12 +53,15 @@ struct Move {
         return make(from, to, static_cast<uint8_t>(INFO_PROMO_N + (pt - KNIGHT)));
     }
 
-    std::string to_uci() const {
+    // Castling is stored as king takes rook, which is also the Chess960 format.
+    // Standard chess writes the king's destination instead.
+    std::string to_uci(bool chess960 = false) const {
+        const int dest = is_castle() && !chess960 ? (to() > from() ? 6 : 2) + (from() & ~7) : to();
         char buf[6];
         buf[0] = 'a' + file_of(from());
         buf[1] = '1' + rank_of(from());
-        buf[2] = 'a' + file_of(to());
-        buf[3] = '1' + rank_of(to());
+        buf[2] = 'a' + file_of(dest);
+        buf[3] = '1' + rank_of(dest);
         if (is_promo()) {
             buf[4] = "nbrq"[promo() - KNIGHT];
             buf[5] = 0;

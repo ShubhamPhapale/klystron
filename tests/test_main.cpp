@@ -118,7 +118,9 @@ TEST(test_castling) {
     Position pos;
     pos.set_fen("r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R w KQkq - 0 1");
 
-    Move m = Move::castle(SQ_E1, SQ_G1);
+    Move m = Move::castle(SQ_E1, SQ_H1);
+    ASSERT_EQ(m.to_uci(), std::string("e1g1"));
+    ASSERT_EQ(m.to_uci(true), std::string("e1h1"));
     Undo u = pos.make_move(m);
     ASSERT_EQ(pos.get_piece(SQ_G1), WHITE_KING);
     ASSERT_EQ(pos.get_piece(SQ_F1), WHITE_ROOK);
@@ -456,6 +458,57 @@ TEST(test_apply_moves_ep_halfmove) {
     ASSERT_EQ(eng.pos.halfmove, 0);
     ASSERT_EQ(eng.pos.get_piece(SQ_D6), WHITE_PAWN);
     ASSERT_EQ(eng.pos.get_piece(SQ_D5), NONE);
+}
+
+TEST(test_chess960_castling) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("rk4r1/8/8/8/8/8/8/RK4R1 w AGag - 0 1"));
+    ASSERT_EQ(pos.to_fen(), std::string("rk4r1/8/8/8/8/8/8/RK4R1 w GAga - 0 1"));
+    const std::string before = pos.to_fen();
+    const Bitboard hash = pos.zobrist_hash;
+
+    // Queenside: the king goes to c1 and the rook to d1.
+    const Move m = Move::castle(SQ_B1, SQ_A1);
+    ASSERT_EQ(m.to_uci(true), std::string("b1a1"));
+    ASSERT_EQ(m.to_uci(), std::string("b1c1"));
+    const Undo u = pos.make_move(m);
+    ASSERT_EQ(pos.get_piece(SQ_C1), WHITE_KING);
+    ASSERT_EQ(pos.get_piece(SQ_D1), WHITE_ROOK);
+    ASSERT_EQ(pos.get_piece(SQ_A1), NONE);
+    ASSERT_EQ(pos.get_piece(SQ_B1), NONE);
+    ASSERT_EQ(pos.to_fen(), std::string("rk4r1/8/8/8/8/8/8/2KR2R1 b ga - 1 1"));
+    const Bitboard after = pos.zobrist_hash;
+    pos.compute_zobrist();
+    ASSERT_EQ(pos.zobrist_hash, after);
+
+    pos.unmake_move(m, u);
+    ASSERT_EQ(pos.to_fen(), before);
+    ASSERT_EQ(pos.zobrist_hash, hash);
+}
+
+TEST(test_perft_chess960) {
+    Position pos;
+    ASSERT_TRUE(pos.set_fen("bqnb1rkr/pp3ppp/3ppn2/2p5/5P2/P2P4/NPP1P1PP/BQ1BNRKR w HFhf - 2 9"));
+    ASSERT_EQ(MoveGen::perft(pos, 1), (uint64_t)21);
+    ASSERT_EQ(MoveGen::perft(pos, 2), (uint64_t)528);
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)12189);
+    ASSERT_TRUE(pos.set_fen("2nnrbkr/p1qppppp/8/1ppb4/6PP/3PP3/PPP2P2/BQNNRBKR w HEhe - 1 9"));
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)18002);
+    ASSERT_TRUE(pos.set_fen("rk4r1/8/8/8/8/8/8/RK4R1 w AGag - 0 1"));
+    ASSERT_EQ(MoveGen::perft(pos, 3), (uint64_t)10065);
+}
+
+// With UCI_Chess960 on, castling is sent as king takes rook.
+TEST(test_uci_chess960_moves) {
+    UCIEngine eng;
+    std::istringstream opt("name UCI_Chess960 value true");
+    eng.parse_setoption(opt);
+    std::istringstream iss("fen rk4r1/8/8/8/8/8/8/RK4R1 w AGag - 0 1 moves b1a1 b8a8");
+    eng.parse_position(iss);
+    ASSERT_EQ(eng.pos.get_piece(SQ_C1), WHITE_KING);
+    ASSERT_EQ(eng.pos.get_piece(SQ_C8), BLACK_KING);
+    ASSERT_EQ(eng.pos.get_piece(SQ_D8), BLACK_ROOK);
+    ASSERT_EQ(eng.pos.castling, 0);
 }
 
 TEST(test_is_repetition) {
@@ -990,6 +1043,9 @@ int main() {
     RUN_TEST(test_apply_moves_ep_halfmove);
 
     std::cout << "\nRepetition + FEN width:\n";
+    RUN_TEST(test_chess960_castling);
+    RUN_TEST(test_perft_chess960);
+    RUN_TEST(test_uci_chess960_moves);
     RUN_TEST(test_is_repetition);
     RUN_TEST(test_is_repetition_irreversible);
     RUN_TEST(test_fen_rank_width);

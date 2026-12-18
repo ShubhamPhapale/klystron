@@ -5,7 +5,7 @@
 namespace ce {
 
 struct MoveGen {
-    // Pseudo-legal, but castling only when legal.
+    // Pseudo-legal moves.
     static void generate(const Position& pos, MoveList& ml);
 
     // Captures and all promotions.

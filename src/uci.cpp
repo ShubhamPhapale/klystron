@@ -46,6 +46,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
              "option name Threads type spin default 1 min 1 max " + std::to_string(MAX_THREADS) + "\n"
              "option name Clear Hash type button\n"
              "option name SyzygyPath type string default <empty>\n"
+             "option name UCI_Chess960 type check default false\n"
              "uciok");
     } else if (command == "isready") {
         send("readyok");
@@ -102,7 +103,7 @@ void UCIEngine::apply_moves(std::istringstream& iss) {
         MoveGen::generate_legal(pos, ml);
         const Move* const begin = ml.moves;
         const Move* const end = begin + ml.size();
-        const Move* const m = std::find_if(begin, end, [&](Move x) { return x.to_uci() == token; });
+        const Move* const m = std::find_if(begin, end, [&](Move x) { return x.to_uci(chess960) == token; });
         if (m == end) {
             std::cerr << "klystron: illegal move in position: " << token << std::endl;
             return;
@@ -152,8 +153,8 @@ void UCIEngine::parse_go(std::istringstream& iss) {
     int wdl = syzygy::DRAW;
     if (const Move tb = infinite ? NULL_MOVE : syzygy::probe_root(pos, wdl); !tb.is_null()) {
         const int score = wdl == syzygy::WIN ? Search::TB_WIN : wdl == syzygy::LOSS ? -Search::TB_WIN : 0;
-        send("info depth 1 score cp " + std::to_string(score) + " nodes 0 pv " + tb.to_uci());
-        send("bestmove " + tb.to_uci());
+        send("info depth 1 score cp " + std::to_string(score) + " nodes 0 pv " + tb.to_uci(chess960));
+        send("bestmove " + tb.to_uci(chess960));
         return;
     }
 
@@ -184,7 +185,7 @@ void UCIEngine::parse_go(std::istringstream& iss) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         for (auto& h : helpers) h->stop();
         for (auto& w : workers) w.join();
-        send("bestmove " + (res.best_move.is_null() ? "0000" : res.best_move.to_uci()));
+        send("bestmove " + (res.best_move.is_null() ? "0000" : res.best_move.to_uci(chess960)));
     });
 }
 
@@ -203,7 +204,7 @@ void UCIEngine::emit_info(const SearchResult& r) {
         out << "cp " << r.score;
     }
     out << " nodes " << nodes << " nps " << nps << " time " << ms << " pv";
-    for (Move m : r.pv) out << ' ' << m.to_uci();
+    for (Move m : r.pv) out << ' ' << m.to_uci(chess960);
     send(out.str());
 }
 
@@ -220,6 +221,7 @@ void UCIEngine::parse_setoption(std::istringstream& iss) {
     else if (name == "MoveOverhead" && numeric) search.tm.move_overhead = std::clamp(n, 0, 10000);
     else if (name == "Threads" && numeric) set_threads(std::clamp(n, 1, MAX_THREADS));
     else if (name == "Clear Hash") search.tt.clear();
+    else if (name == "UCI_Chess960") chess960 = value == "true";
     else if (name == "SyzygyPath") {
         const int n_pieces = syzygy::init(value.empty() ? "<empty>" : value);
         send("info string Syzygy tables for up to " + std::to_string(n_pieces) + " pieces");

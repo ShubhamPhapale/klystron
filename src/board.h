@@ -26,6 +26,8 @@ struct Position {
 
     Color side_to_move = WHITE;
     int castling = 0;
+    int castle_rook[4] = {NO_SQ, NO_SQ, NO_SQ, NO_SQ};  // rook start square per right
+    std::array<uint8_t, 64> castle_keep{};             // rights kept after a move from or to s
     int ep_square = NO_SQ;        // square behind a double push
     int halfmove = 0;             // for the 50-move rule
     int fullmove = 1;
@@ -42,7 +44,7 @@ struct Position {
     void clear();
 
     // False for a bad or illegal FEN. Impossible castling or EP fields are
-    // dropped instead.
+    // dropped instead. Castling may be KQkq or rook files as in Shredder-FEN.
     bool set_fen(const std::string& fen);
     [[nodiscard]] std::string to_fen() const;
 
@@ -73,6 +75,10 @@ struct Position {
     }
 
     void compute_zobrist();
+
+    // A castling move goes from the king to its own rook. These give where both land.
+    static int castle_king_to(int king, int rook) { return sq(rook > king ? 6 : 2, rank_of(king)); }
+    static int castle_rook_to(int king, int rook) { return sq(rook > king ? 5 : 3, rank_of(king)); }
 
     // The caller checks that the king is safe.
     Undo make_move(Move m);

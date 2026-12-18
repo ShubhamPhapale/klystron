@@ -1,29 +1,11 @@
 #include "board.h"
+#include <cctype>
 #include <sstream>
 #include <vector>
 
 namespace ce {
 
 namespace {
-
-// Castling rights kept after a move from or to s.
-constexpr std::array<uint8_t, 64> CASTLE_KEEP = [] {
-    std::array<uint8_t, 64> t{};
-    for (auto& v : t) v = ALL_CASTLE;
-    t[SQ_E1] = ALL_CASTLE & ~((1 << CASTLE_WK) | (1 << CASTLE_WQ));
-    t[SQ_E8] = ALL_CASTLE & ~((1 << CASTLE_BK) | (1 << CASTLE_BQ));
-    t[SQ_H1] = ALL_CASTLE & ~(1 << CASTLE_WK);
-    t[SQ_A1] = ALL_CASTLE & ~(1 << CASTLE_WQ);
-    t[SQ_H8] = ALL_CASTLE & ~(1 << CASTLE_BK);
-    t[SQ_A8] = ALL_CASTLE & ~(1 << CASTLE_BQ);
-    return t;
-}();
-
-struct RookHop { int from, to; };
-constexpr RookHop castle_rook(int king_to) {
-    const int r = rank_of(king_to);
-    return file_of(king_to) == 6 ? RookHop{sq(7, r), sq(5, r)} : RookHop{sq(0, r), sq(3, r)};
-}
 
 constexpr int ep_victim(int to) { return to ^ 8; }
 
@@ -70,19 +52,33 @@ bool Position::set_fen(const std::string& fen) {
     side_to_move = parts[1] == "b" ? BLACK : WHITE;
     if (in_check(opposite(side_to_move))) return false;  // king could be captured
 
+    castle_keep.fill(ALL_CASTLE);
     if (parts.size() > 2 && parts[2] != "-") {
         for (char c : parts[2]) {
-            const size_t right = std::string("KQkq").find(c);
-            if (right == std::string::npos || (castling & (1 << right))) return false;
+            const Color us = std::isupper(static_cast<unsigned char>(c)) ? WHITE : BLACK;
+            const char l = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (l != 'k' && l != 'q' && (l < 'a' || l > 'h')) return false;
+            const int back = us == WHITE ? 0 : 7, king = king_sq[us];
+            if (rank_of(king) != back) continue;
+
+            // K and Q mean the outermost rook on that side.
+            const Piece rook = make_piece(us, ROOK);
+            int rs = NO_SQ;
+            if (l == 'k')
+                for (int f = 7; f > file_of(king) && rs == NO_SQ; f--) rs = get_piece(sq(f, back)) == rook ? sq(f, back) : NO_SQ;
+            else if (l == 'q')
+                for (int f = 0; f < file_of(king) && rs == NO_SQ; f++) rs = get_piece(sq(f, back)) == rook ? sq(f, back) : NO_SQ;
+            else if (get_piece(sq(l - 'a', back)) == rook)
+                rs = sq(l - 'a', back);
+            if (rs == NO_SQ) continue;
+
+            const int right = (us == WHITE ? CASTLE_WK : CASTLE_BK) + (rs > king ? 0 : 1);
+            if (castling & (1 << right)) return false;
             castling |= 1 << right;
+            castle_rook[right] = rs;
+            castle_keep[king] &= ~(3 << (us == WHITE ? CASTLE_WK : CASTLE_BK));
+            castle_keep[rs] &= ~(1 << right);
         }
-        auto keep = [&](int right, int ks, Piece k, int rs, Piece r) {
-            if (get_piece(ks) != k || get_piece(rs) != r) castling &= ~(1 << right);
-        };
-        keep(CASTLE_WK, SQ_E1, WHITE_KING, SQ_H1, WHITE_ROOK);
-        keep(CASTLE_WQ, SQ_E1, WHITE_KING, SQ_A1, WHITE_ROOK);
-        keep(CASTLE_BK, SQ_E8, BLACK_KING, SQ_H8, BLACK_ROOK);
-        keep(CASTLE_BQ, SQ_E8, BLACK_KING, SQ_A8, BLACK_ROOK);
     }
 
     if (parts.size() > 3 && parts[3] != "-") {
@@ -117,8 +113,15 @@ std::string Position::to_fen() const {
         if (r) fen += '/';
     }
     fen += side_to_move == WHITE ? " w " : " b ";
+    // KQkq for the standard setup, rook files otherwise.
+    bool standard = true;
     for (int right = 0; right < 4; right++)
-        if (castling & (1 << right)) fen += "KQkq"[right];
+        if (castling & (1 << right))
+            standard &= file_of(king_sq[right < 2 ? WHITE : BLACK]) == 4
+                     && file_of(castle_rook[right]) == (right % 2 == 0 ? 7 : 0);
+    for (int right = 0; right < 4; right++)
+        if (castling & (1 << right))
+            fen += standard ? "KQkq"[right] : static_cast<char>((right < 2 ? 'A' : 'a') + file_of(castle_rook[right]));
     if (!castling) fen += '-';
     fen += ' ';
     fen += ep_square == NO_SQ ? "-" : sq_name(ep_square);
@@ -136,28 +139,30 @@ Undo Position::make_move(Move m) {
     const int from = m.from(), to = m.to();
     const Color us = side_to_move;
     const Piece mover = get_piece(from);
-    const Piece placed = m.is_promo() ? make_piece(us, static_cast<PieceType>(m.promo())) : mover;
-
     Bitboard h = zobrist_hash ^ ep_key() ^ ZOBRIST.castling[castling];
 
-    const int cap_sq = m.is_ep() ? ep_victim(to) : to;
-    u.captured = get_piece(cap_sq);
-    h ^= ZOBRIST.piece[cap_sq][u.captured];  // zero key for NONE
-    if (m.is_ep()) remove_piece(cap_sq);
-
-    remove_piece(from);
-    set_piece(to, placed);
-    h ^= ZOBRIST.piece[from][mover] ^ ZOBRIST.piece[to][placed];
-
     if (m.is_castle()) {
-        const RookHop hop = castle_rook(to);
-        const Piece rook = get_piece(hop.from);
-        remove_piece(hop.from);
-        set_piece(hop.to, rook);
-        h ^= ZOBRIST.piece[hop.from][rook] ^ ZOBRIST.piece[hop.to][rook];
+        const int king_to = castle_king_to(from, to), rook_to = castle_rook_to(from, to);
+        const Piece rook = get_piece(to);
+        remove_piece(from);
+        remove_piece(to);
+        set_piece(king_to, mover);
+        set_piece(rook_to, rook);
+        h ^= ZOBRIST.piece[from][mover] ^ ZOBRIST.piece[to][rook]
+           ^ ZOBRIST.piece[king_to][mover] ^ ZOBRIST.piece[rook_to][rook];
+    } else {
+        const Piece placed = m.is_promo() ? make_piece(us, static_cast<PieceType>(m.promo())) : mover;
+        const int cap_sq = m.is_ep() ? ep_victim(to) : to;
+        u.captured = get_piece(cap_sq);
+        h ^= ZOBRIST.piece[cap_sq][u.captured];  // zero key for NONE
+        if (m.is_ep()) remove_piece(cap_sq);
+
+        remove_piece(from);
+        set_piece(to, placed);
+        h ^= ZOBRIST.piece[from][mover] ^ ZOBRIST.piece[to][placed];
     }
 
-    castling &= CASTLE_KEEP[from] & CASTLE_KEEP[to];
+    castling &= castle_keep[from] & castle_keep[to];
     halfmove = (type_of(mover) == PAWN || u.captured != NONE) ? 0 : halfmove + 1;
     ep_square = m.is_double() ? (from + to) / 2 : NO_SQ;
     side_to_move = opposite(us);
@@ -177,6 +182,15 @@ void Position::unmake_move(Move m, const Undo& u) {
     zobrist_hash = u.zobrist_hash;
 
     const int from = m.from(), to = m.to();
+    if (m.is_castle()) {
+        const int king_to = castle_king_to(from, to), rook_to = castle_rook_to(from, to);
+        const Piece king = get_piece(king_to), rook = get_piece(rook_to);
+        remove_piece(king_to);
+        remove_piece(rook_to);
+        set_piece(from, king);
+        set_piece(to, rook);
+        return;
+    }
     const Piece mover = m.is_promo() ? make_piece(us, PAWN) : get_piece(to);
     set_piece(from, mover);
     if (m.is_ep()) {
@@ -184,11 +198,6 @@ void Position::unmake_move(Move m, const Undo& u) {
         set_piece(ep_victim(to), u.captured);
     } else {
         set_piece(to, u.captured);
-    }
-    if (m.is_castle()) {
-        const RookHop hop = castle_rook(to);
-        set_piece(hop.from, get_piece(hop.to));
-        remove_piece(hop.to);
     }
 }
 
