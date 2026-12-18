@@ -157,8 +157,9 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
             const int beta = hi > WINDOW_MAX ? INFINITE : prev_score + hi;
             score = root_search(d, alpha, beta, prev_best, best);
             if (aborted) {
-                // The old best move goes first, so this one beat it.
-                if (!best.is_null() && score > alpha) result.best_move = best;
+                // The old best move goes first, so this one beat it. Report
+                // it, so the last PV starts with the move played.
+                if (!best.is_null() && score > alpha && best != result.best_move) publish(d, score, best);
                 break;
             }
             if (score <= alpha) { fail_low = true; lo *= 2; }
