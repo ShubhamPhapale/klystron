@@ -25,8 +25,8 @@ const QB: i16 = 64;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let data = args.get(1).expect("usage: klystron-train <data.bin> [superbatches] [wdl]").clone();
-    let superbatches: usize = args.get(2).map_or(10, |s| s.parse().expect("superbatches"));
-    let wdl: f32 = args.get(3).map_or(0.4, |s| s.parse().expect("wdl"));
+    let superbatches: usize = args.get(2).map_or(3, |s| s.parse().expect("superbatches"));
+    let wdl: f32 = args.get(3).map_or(0.0, |s| s.parse().expect("wdl"));
 
     let mut trainer = ValueTrainerBuilder::default()
         .dual_perspective()
