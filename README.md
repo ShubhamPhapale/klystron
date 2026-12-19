@@ -29,6 +29,7 @@ Binaries for Windows, Linux and macOS are on the [releases page](https://github.
 |---|---|---|
 | Hash | 16 | Transposition table size in MB, up to 65536 |
 | Threads | 1 | Search threads, up to 256 |
+| Ponder | false | Think on the opponent's time |
 | MoveOverhead | 100 | Time kept back per move for delays, in ms |
 | SyzygyPath | empty | Folder with the Syzygy tablebases |
 | UCI_Chess960 | false | Play Chess960 |

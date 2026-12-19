@@ -39,6 +39,8 @@ private:
     void apply_moves(std::istringstream& iss);
     void parse_go(std::istringstream& iss);
     void emit_info(const SearchResult& r);
+    // Waits for stop after go infinite, and for stop or ponderhit after go ponder.
+    void send_bestmove(Move best, Move reply, bool infinite);
     void set_threads(int n);
 };
 

@@ -74,10 +74,9 @@ bool Search::should_abort() {
     if (aborted) return true;
     // Always finish depth 1, so there is a move to play.
     if (!tm.min_depth_done) return false;
-    if (stop_requested()
-        || (node_limit && nodes >= node_limit)
-        || ((nodes & tm.poll_mask) == 0 && tm.should_abort()))
-        aborted = true;
+    const bool limit_hit = (node_limit && nodes >= node_limit)
+                           || ((nodes & tm.poll_mask) == 0 && tm.should_abort());
+    if (stop_requested() || (limit_hit && !pondering())) aborted = true;
     return aborted;
 }
 
@@ -179,8 +178,10 @@ SearchResult Search::search(int depth, int soft_ms, int hard_ms, int move_overhe
         publish(d, score, best);
 
         const int drop = d > 1 ? prev_score - score : 0;
-        if (time_to_stop(d, score, drop, tm.elapsed_ms() - iter_start_ms, fail_low, stability, mate_streak))
-            break;
+        if (time_to_stop(d, score, drop, tm.elapsed_ms() - iter_start_ms, fail_low, stability, mate_streak)) {
+            ponder_done = true;
+            if (!pondering()) break;
+        }
     }
 
     result.nodes = nodes;
