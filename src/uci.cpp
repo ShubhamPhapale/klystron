@@ -45,6 +45,7 @@ void UCIEngine::handle_command(const std::string& cmd) {
              + " min 1 max " + std::to_string(MAX_HASH_MB) + "\n"
              "option name MoveOverhead type spin default 100 min 0 max 10000\n"
              "option name Threads type spin default 1 min 1 max " + std::to_string(MAX_THREADS) + "\n"
+             "option name Ponder type check default false\n"
              "option name Clear Hash type button\n"
              "option name SyzygyPath type string default <empty>\n"
              "option name UCI_Chess960 type check default false\n"
@@ -61,6 +62,8 @@ void UCIEngine::handle_command(const std::string& cmd) {
         parse_go(iss);
     } else if (command == "stop") {
         search.stop();  // the worker prints bestmove
+    } else if (command == "ponderhit") {
+        search.ponderhit();
     } else if (command == "setoption") {
         stop_search();
         parse_setoption(iss);
@@ -121,7 +124,7 @@ void UCIEngine::parse_go(std::istringstream& iss) {
     int movetime = 0, depth = 0, moves_to_go = 0;
     int wtime = 0, btime = 0, winc = 0, binc = 0;
     uint64_t node_limit = 0;
-    bool infinite = false, is_clock = false;
+    bool infinite = false, ponder = false, is_clock = false;
 
     for (std::string token; iss >> token; ) {
         if (token == "movetime") iss >> movetime;
@@ -133,6 +136,7 @@ void UCIEngine::parse_go(std::istringstream& iss) {
         else if (token == "winc") iss >> winc;
         else if (token == "binc") iss >> binc;
         else if (token == "infinite") infinite = true;
+        else if (token == "ponder") ponder = true;
     }
 
     const int overhead = search.tm.move_overhead;
@@ -151,24 +155,26 @@ void UCIEngine::parse_go(std::istringstream& iss) {
         soft = std::clamp(static_cast<int>(soft * TimeManager::position_stretch(pos)), 1, hard);
     }
 
+    // Clearing the stop flag before the worker starts means a stop right after
+    // go is not lost.
+    search.clear_stop();
+    search.set_pondering(ponder);
+
     // In the tablebases the root move is known. go infinite still searches,
     // since it may not answer before stop.
     int wdl = syzygy::DRAW;
     if (const Move tb = infinite ? NULL_MOVE : syzygy::probe_root(pos, wdl); !tb.is_null()) {
         const int score = wdl == syzygy::WIN ? Search::TB_WIN : wdl == syzygy::LOSS ? -Search::TB_WIN : 0;
         send("info depth 1 score cp " + std::to_string(score) + " nodes 0 pv " + tb.to_uci(chess960));
-        send("bestmove " + tb.to_uci(chess960));
+        search_thread = std::thread([this, tb] { send_bestmove(tb, NULL_MOVE, false); });
         return;
     }
 
-    // Set up everything before the worker starts. Clearing the stop flag here
-    // means a stop right after go is not lost.
     search.pos = pos;
     search.node_limit = node_limit;
     search.tm.start_time = go_start;
     search.tm.timed_game = is_clock;
     search.on_iteration = [this](const SearchResult& r) { emit_info(r); };
-    search.clear_stop();
     search.tt.new_search();
     for (auto& h : helpers) {
         h->pos = pos;
@@ -185,13 +191,18 @@ void UCIEngine::parse_go(std::istringstream& iss) {
         for (auto& h : helpers)
             workers.emplace_back([&h] { h->search(Search::MAX_PLY, INT_MAX, INT_MAX, 0, true); });
         const SearchResult res = search.search(max_depth, soft, hard, overhead, true);
-        // go infinite waits for stop
-        while (infinite && !search.stop_requested())
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
         for (auto& h : helpers) h->stop();
         for (auto& w : workers) w.join();
-        send("bestmove " + (res.best_move.is_null() ? "0000" : res.best_move.to_uci(chess960)));
+        send_bestmove(res.best_move, res.pv.size() > 1 ? res.pv[1] : NULL_MOVE, infinite);
     });
+}
+
+void UCIEngine::send_bestmove(Move best, Move reply, bool infinite) {
+    while ((infinite || search.pondering()) && !search.stop_requested())
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    std::string text = "bestmove " + (best.is_null() ? "0000" : best.to_uci(chess960));
+    if (!reply.is_null()) text += " ponder " + reply.to_uci(chess960);
+    send(text);
 }
 
 void UCIEngine::emit_info(const SearchResult& r) {

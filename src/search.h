@@ -53,6 +53,11 @@ struct Search {
     void clear_stop() { stop_flag.store(false, std::memory_order_relaxed); }
     [[nodiscard]] bool stop_requested() const { return stop_flag.load(std::memory_order_relaxed); }
 
+    // While pondering, the limits only apply once ponderhit comes.
+    void set_pondering(bool on) { ponder_done = false; ponder_flag = on; }
+    void ponderhit() { if (ponder_flag.exchange(false) && ponder_done) stop(); }
+    [[nodiscard]] bool pondering() const { return ponder_flag; }
+
     Search() : tt(own_tt) {}
     explicit Search(TranspositionTable& shared) : tt(shared) {}
 
@@ -102,6 +107,8 @@ struct Search {
 
 private:
     std::atomic<bool> stop_flag{false};
+    std::atomic<bool> ponder_flag{false};
+    std::atomic<bool> ponder_done{false};  // a limit was reached while pondering
     bool aborted = false;
     uint64_t nodes = 0;
     std::atomic<uint64_t> node_count{0};  // nodes, readable from other threads

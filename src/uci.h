@@ -10,7 +10,7 @@
 namespace ce {
 
 struct UCIEngine {
-    static constexpr const char* VERSION = "2.0";
+    static constexpr const char* VERSION = "2.1";
     static constexpr const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     static constexpr int DEFAULT_HASH_MB = 16, MAX_HASH_MB = 65536, MAX_THREADS = 256;
 
@@ -39,6 +39,8 @@ private:
     void apply_moves(std::istringstream& iss);
     void parse_go(std::istringstream& iss);
     void emit_info(const SearchResult& r);
+    // Waits for stop after go infinite, and for stop or ponderhit after go ponder.
+    void send_bestmove(Move best, Move reply, bool infinite);
     void set_threads(int n);
 };
 

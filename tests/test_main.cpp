@@ -1116,6 +1116,53 @@ TEST(test_search_node_limit) {
     ASSERT_TRUE(r.nodes <= 5001);
 }
 
+// The limits wait for ponderhit, then end the search at once if it ran past them.
+TEST(test_search_ponder) {
+    auto s = make_search(UCIEngine::START_FEN);
+    s->set_pondering(true);
+    SearchResult r;
+    std::atomic<bool> done{false};
+    std::thread worker([&] { r = s->search(Search::MAX_PLY, 20, 50); done = true; });
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    const bool early = done;
+    s->ponderhit();
+    worker.join();
+    ASSERT_FALSE(early);
+    ASSERT_FALSE(s->pondering());
+    ASSERT_FALSE(r.best_move.is_null());
+    ASSERT_TRUE(r.pv.size() > 1);
+}
+
+// The move waits for ponderhit or stop, even when the search has ended.
+TEST(test_uci_ponder) {
+    UCIEngine eng;
+    std::ostringstream out;
+    struct Redirect {
+        std::streambuf* old;
+        ~Redirect() { std::cout.rdbuf(old); }
+    } redirect{std::cout.rdbuf(out.rdbuf())};
+    const auto pause = [] { std::this_thread::sleep_for(std::chrono::milliseconds(300)); };
+    const auto answers = [&] {
+        eng.handle_command("setoption name Ponder value true");  // joins the worker
+        const std::string text = out.str();
+        out.str("");
+        size_t n = 0;
+        for (size_t at = text.find("bestmove"); at != std::string::npos; at = text.find("bestmove", at + 1)) n++;
+        return n;
+    };
+    eng.handle_command("go ponder depth 2");
+    pause();
+    eng.handle_command("ponderhit");
+    pause();
+    ASSERT_EQ(answers(), size_t(1));
+    eng.handle_command("go ponder wtime 1000 btime 1000");
+    eng.handle_command("stop");
+    ASSERT_EQ(answers(), size_t(1));
+    eng.handle_command("go depth 2");
+    pause();
+    ASSERT_EQ(answers(), size_t(1));
+}
+
 int main() {
     std::cout << "Chess Engine Tests\n";
     std::cout << "==================\n\n";
@@ -1218,6 +1265,8 @@ int main() {
     RUN_TEST(test_search_game_over_roots);
     RUN_TEST(test_search_honors_early_stop);
     RUN_TEST(test_search_node_limit);
+    RUN_TEST(test_search_ponder);
+    RUN_TEST(test_uci_ponder);
     RUN_TEST(test_setoption_names);
     RUN_TEST(test_search_minor_mate);
 
