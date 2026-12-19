@@ -23,6 +23,13 @@ Binaries for Windows, Linux and macOS are on the [releases page](https://github.
 - Syzygy tablebases
 - Chess960
 
+## Strength
+
+Klystron is estimated at 3219 +/- 32 on the CCRL Blitz scale.
+This comes from 450 games against 15 rated engines at 2'+1", with 1 thread and 128 MB hash.
+The games were played by version 2.0, which searches the same as 2.1.
+It is our own test, not an official rating.
+
 ## UCI options
 
 | Option | Default | Description |
@@ -48,7 +55,7 @@ make
 ```
 
 This builds for the CPU it runs on. For other machines, set `ARCH`, for example `make ARCH=x86-64-v3`.
-Run `./klystron bench` to check the build. Version 2.0 gives 1049494 nodes.
+Run `./klystron bench` to check the build. Version 2.1 gives 1049494 nodes.
 
 ## Network
 
