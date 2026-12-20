@@ -33,7 +33,7 @@ namespace ce {
 namespace {
 
 // Size before bullet pads the file to a multiple of 64 bytes.
-constexpr size_t NET_BYTES = (768 * NNUE::HIDDEN + NNUE::HIDDEN + 2 * NNUE::HIDDEN + 1) * sizeof(int16_t);
+constexpr size_t NET_BYTES = (769 * NNUE::HIDDEN + NNUE::OUTPUTS * (2 * NNUE::HIDDEN + 1)) * sizeof(int16_t);
 
 } // namespace
 
@@ -42,8 +42,9 @@ bool NNUE::load(const char* data, size_t size) {
     auto w = std::make_shared<Weights>();
     std::memcpy(w.get(), data, NET_BYTES);
     // evaluate() multiplies these by activations of up to 255 in int16.
-    for (int16_t x : w->out_w)
-        if (x < -128 || x > 128) return false;
+    for (const auto& output : w->out_w)
+        for (int16_t x : output)
+            if (x < -128 || x > 128) return false;
     weights = std::move(w);
     return true;
 }
@@ -140,10 +141,12 @@ static int64_t screlu_dot(const int16_t* v, const int16_t* w) {
         const __m256i xw = _mm256_mullo_epi16(x, _mm256_loadu_si256(reinterpret_cast<const __m256i*>(w + i)));
         acc = _mm256_add_epi32(acc, _mm256_madd_epi16(xw, x));
     }
-    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
-    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
-    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
-    return _mm_cvtsi128_si32(s);
+    // The lanes fit in int32, their sum may not.
+    alignas(32) int32_t lanes[8];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(lanes), acc);
+    int64_t sum = 0;
+    for (int32_t x : lanes) sum += x;
+    return sum;
 #elif defined(__ARM_NEON)
     const int16x8_t zero = vdupq_n_s16(0), qa = vdupq_n_s16(NNUE::QA);
     int32x4_t acc = vdupq_n_s32(0);
@@ -164,11 +167,12 @@ static int64_t screlu_dot(const int16_t* v, const int16_t* w) {
 #endif
 }
 
-int NNUE::evaluate(Color stm) const {
+int NNUE::evaluate(const Position& pos) const {
     const Accumulator& acc = stack[top];
-    const int64_t sum = screlu_dot(acc.v[stm], weights->out_w)
-                      + screlu_dot(acc.v[opposite(stm)], weights->out_w + HIDDEN);
-    const int64_t out = (sum / QA + weights->out_b) * SCALE / (QA * QB);
+    const int k = output(pos);
+    const int64_t sum = screlu_dot(acc.v[pos.side_to_move], weights->out_w[k])
+                      + screlu_dot(acc.v[opposite(pos.side_to_move)], weights->out_w[k] + HIDDEN);
+    const int64_t out = (sum / QA + weights->out_b[k]) * SCALE / (QA * QB);
     return static_cast<int>(std::clamp<int64_t>(out, -20000, 20000));  // clear of mate scores
 }
 
