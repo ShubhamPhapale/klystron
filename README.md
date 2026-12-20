@@ -16,7 +16,7 @@ Binaries for Windows, Linux and macOS are on the [releases page](https://github.
 
 ## Features
 
-- NNUE evaluation with a (768->256)x2->1 network, built into the binary
+- NNUE evaluation with a (768->256)x2->8 network, built into the binary
 - Hand-crafted evaluation, used when NNUE is off
 - Principal variation search with a shared transposition table
 - Lazy SMP

@@ -10,8 +10,9 @@
 namespace ce {
 
 struct NNUE {
-    static constexpr int HIDDEN = 256, OUTPUTS = 1;
-    static constexpr int QA = 255, QB = 64, SCALE = 400;
+    static constexpr int HIDDEN = 256, OUTPUTS = 8;
+    static constexpr int QA = 255, QB = 64;
+    static constexpr int SCALE = 350;  // training uses 400
 
     struct alignas(64) Weights {
         int16_t ft_w[768][HIDDEN];  // one column per input
