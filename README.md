@@ -1,3 +1,5 @@
+<p align="center"><img src="logo.svg" alt="Klystron" width="480"></p>
+
 # Klystron
 
 Klystron is a UCI chess engine written in C++20 by Shubham Phapale.
