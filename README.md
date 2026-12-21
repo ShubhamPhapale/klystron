@@ -25,16 +25,15 @@ Binaries for Windows, Linux and macOS are on the [releases page](https://github.
 
 ## Strength
 
-Klystron is estimated at 3219 +/- 32 on the CCRL Blitz scale.
-This comes from 450 games against 15 rated engines at 2'+1", with 1 thread and 128 MB hash.
-The games were played by version 2.0, which searches the same as 2.1.
+Klystron 3.0 is estimated at 3389 +/- 24 on the CCRL Blitz scale.
+This comes from 440 games against 11 rated engines at 2'+1", with 1 thread and 128 MB hash.
 It is our own test, not an official rating.
 
 ## UCI options
 
 | Option | Default | Description |
 |---|---|---|
-| Hash | 16 | Transposition table size in MB, up to 65536 |
+| Hash | 256 | Transposition table size in MB, up to 65536 |
 | Threads | 1 | Search threads, up to 256 |
 | Ponder | false | Think on the opponent's time |
 | MoveOverhead | 100 | Time kept back per move for delays, in ms |
@@ -55,7 +54,7 @@ make
 ```
 
 This builds for the CPU it runs on. For other machines, set `ARCH`, for example `make ARCH=x86-64-v3`.
-Run `./klystron bench` to check the build. Version 2.1 gives 1049494 nodes.
+Run `./klystron bench` to check the build. Version 3.0 gives 794368 nodes.
 
 ## Network
 
