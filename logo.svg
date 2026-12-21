@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 240">
+  <defs>
+    <radialGradient id="bg" cx=".28" cy=".45" r=".9">
+      <stop offset="0" stop-color="#43166e"/><stop offset=".55" stop-color="#1a0f3c"/><stop offset="1" stop-color="#090818"/>
+    </radialGradient>
+    <linearGradient id="hot" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb347"/><stop offset=".5" stop-color="#ff4f7b"/><stop offset="1" stop-color="#8a3cff"/>
+    </linearGradient>
+    <linearGradient id="txt" x1="190" x2="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#8ff3ff"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="3.5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <pattern id="board" width="24" height="24" patternUnits="userSpaceOnUse">
+      <rect width="12" height="12" fill="#fff"/><rect x="12" y="12" width="12" height="12" fill="#fff"/>
+    </pattern>
+    <clipPath id="knight">
+      <path id="kp" d="M82 18L104 40L120 52L150 78L170 100L162 118L130 116L108 124L122 160L136 190L18 190L24 140L40 80L62 36L72 28Z"/>
+    </clipPath>
+  <clipPath id="band"><rect x="0" y="130" width="480" height="40"/></clipPath>
+  </defs>
+  <rect width="480" height="240" fill="url(#bg)"/>
+  <rect y="168" width="480" height="72" fill="url(#board)" opacity=".05"/>
+  <g transform="translate(18 16)">
+    <use href="#kp" fill="url(#hot)"/>
+    <g clip-path="url(#knight)">
+      <path d="M82 18L104 40L90 70Z" fill="#fff" opacity=".28"/>
+      <path d="M72 28L82 18L90 70Z" fill="#fff" opacity=".12"/>
+      <path d="M62 36L72 28L90 70Z" fill="#000" opacity=".08"/>
+      <path d="M40 80L62 36L90 70Z" fill="#000" opacity=".18"/>
+      <path d="M104 40L120 52L90 70Z" fill="#fff" opacity=".2"/>
+      <path d="M120 52L130 110L90 70Z" fill="#fff" opacity=".06"/>
+      <path d="M120 52L150 78L130 110Z" fill="#fff" opacity=".16"/>
+      <path d="M150 78L170 100L130 110Z" fill="#fff" opacity=".3"/>
+      <path d="M170 100L162 118L130 110Z" fill="#000" opacity=".1"/>
+      <path d="M130 110L130 116L108 124Z" fill="#000" opacity=".2"/>
+      <path d="M40 80L90 70L75 120Z" fill="#000" opacity=".25"/>
+      <path d="M90 70L130 110L108 124L75 120Z" fill="#000" opacity=".1"/>
+      <path d="M24 140L40 80L75 120Z" fill="#000" opacity=".32"/>
+      <path d="M24 140L75 120L80 160Z" fill="#000" opacity=".2"/>
+      <path d="M75 120L108 124L122 160L80 160Z" fill="#fff" opacity=".05"/>
+      <path d="M18 190L24 140L80 160Z" fill="#000" opacity=".38"/>
+      <path d="M80 160L122 160L136 190Z" fill="#000" opacity=".1"/>
+      <path d="M18 190L80 160L136 190Z" fill="#000" opacity=".25"/>
+    </g>
+  </g>
+  <g filter="url(#glow)">
+    <circle cx="130" cy="78" r="5" fill="#9ff6ff"/>
+    <path d="M130 78H186" stroke="#7ff0ff" stroke-width="3" stroke-linecap="round"/>
+    <g fill="#8ff3ff">
+      <circle cx="198" cy="78" r="3"/><circle cx="212" cy="78" r="3"/><circle cx="226" cy="78" r="3"/><circle cx="240" cy="78" r="3"/>
+      <circle cx="256" cy="78" r="3"/><circle cx="266" cy="78" r="3"/><circle cx="276" cy="78" r="3"/>
+      <circle cx="298" cy="78" r="3.4"/><circle cx="305" cy="78" r="3.4"/><circle cx="312" cy="78" r="3.4"/>
+      <circle cx="338" cy="78" r="3.8"/><circle cx="343" cy="78" r="3.8"/><circle cx="348" cy="78" r="3.8"/>
+      <circle cx="374" cy="78" r="4.2"/><circle cx="378" cy="78" r="4.2"/>
+    </g>
+    <g fill="none" stroke="#8ff3ff" stroke-linecap="round">
+      <path d="M398 62A20 20 0 0 1 398 94" stroke-width="4"/>
+      <path d="M414 52A32 32 0 0 1 414 104" stroke-width="3.5" opacity=".75"/>
+      <path d="M430 42A44 44 0 0 1 430 114" stroke-width="3" opacity=".5"/>
+      <path d="M446 32A56 56 0 0 1 446 124" stroke-width="2.5" opacity=".3"/>
+    </g>
+  </g>
+  <g clip-path="url(#band)" fill="none" stroke="url(#txt)" stroke-width="9" stroke-linejoin="miter" transform="translate(-6 0)">
+    <path d="M204.5 126V174M207 154L227 126M213 146L228 174"/>
+    <path d="M238.5 126V165.5H256"/>
+    <path d="M262 126L276 150L290 126M276 150V174"/>
+    <path d="M320 134.5H310A7.75 7.75 0 0 0 310 150H310.5A7.75 7.75 0 0 1 310.5 165.5H298"/>
+    <path d="M330 134.5H356M343 134.5V174"/>
+    <path d="M368.5 126V174M368.5 134.5H378A7.75 7.75 0 0 1 378 150H368.5M377 150L390 174"/>
+    <circle cx="416" cy="150" r="15.5"/>
+    <path d="M447.5 126V174M464.5 126V174M447.5 128L464.5 172"/>
+  </g>
+</svg>
