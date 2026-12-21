@@ -31,4 +31,4 @@ case "$DATA" in
 esac
 
 export CUDA_PATH=${CUDA_PATH:-/usr/local/cuda}
-cargo run -r --features cuda -- "$DATA" "${2:-3}" "${3:-0.0}"
+cargo run -r --features cuda -- "$DATA" "${2:-40}" "${3:-0.2}"

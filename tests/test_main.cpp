@@ -525,8 +525,8 @@ std::vector<int16_t> write_random_net(const std::string& path, uint64_t seed) {
     constexpr int H = NNUE::HIDDEN;
     std::vector<int16_t> w;
     for (int i = 0; i < 768 * H + H; i++) w.push_back(pick(-60, 60));
-    for (int i = 0; i < 2 * H; i++) w.push_back(pick(-127, 127));
-    w.push_back(pick(-2000, 2000));
+    for (int i = 0; i < NNUE::OUTPUTS * 2 * H; i++) w.push_back(pick(-127, 127));
+    for (int i = 0; i < NNUE::OUTPUTS; i++) w.push_back(pick(-2000, 2000));
     std::vector<int16_t> padded = w;
     while (padded.size() * 2 % 64) padded.push_back(0);
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(padded.data()),
@@ -537,6 +537,7 @@ std::vector<int16_t> write_random_net(const std::string& path, uint64_t seed) {
 // The network's output computed from scratch, without SIMD.
 int reference_eval(const std::vector<int16_t>& w, const Position& pos) {
     constexpr int H = NNUE::HIDDEN;
+    const int k = NNUE::output(pos);
     int64_t sum = 0;
     for (int half = 0; half < 2; half++) {
         const int side = half == 0 ? pos.side_to_move : opposite(pos.side_to_move);
@@ -545,10 +546,10 @@ int reference_eval(const std::vector<int16_t>& w, const Position& pos) {
             for (int s = 0; s < 64; s++)
                 if (pos.get_piece(s) != NONE) v += w[static_cast<size_t>(NNUE::feature(side, pos.get_piece(s), s) * H + i)];
             const int x = std::clamp(v, 0, NNUE::QA);
-            sum += static_cast<int64_t>(x) * x * w[static_cast<size_t>(768 * H + H + half * H + i)];
+            sum += static_cast<int64_t>(x) * x * w[static_cast<size_t>(769 * H + (2 * k + half) * H + i)];
         }
     }
-    const int64_t out = (sum / NNUE::QA + w.back()) * NNUE::SCALE / (NNUE::QA * NNUE::QB);
+    const int64_t out = (sum / NNUE::QA + w[static_cast<size_t>(769 * H + NNUE::OUTPUTS * 2 * H + k)]) * NNUE::SCALE / (NNUE::QA * NNUE::QB);
     return static_cast<int>(std::clamp<int64_t>(out, -20000, 20000));
 }
 
@@ -596,7 +597,7 @@ TEST(test_nnue_incremental_matches_refresh) {
                 line.push_back({m, u});
                 full.refresh(pos);
                 ASSERT_TRUE(std::memcmp(&inc.current(), &full.current(), sizeof(NNUE::Accumulator)) == 0);
-                ASSERT_EQ(inc.evaluate(pos.side_to_move), reference_eval(w, pos));
+                ASSERT_EQ(inc.evaluate(pos), reference_eval(w, pos));
                 checked++;
             }
             // Going back restores each earlier accumulator.

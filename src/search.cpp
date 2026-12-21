@@ -54,7 +54,7 @@ int Search::quiet_history(Move m, int ply) const {
 }
 
 int Search::static_eval() const {
-    const int v = nnue_active() ? nnue.evaluate(pos.side_to_move) : Evaluator::evaluate(pos);
+    const int v = nnue_active() ? nnue.evaluate(pos) : Evaluator::evaluate(pos);
     return std::clamp(v, -EVAL_CLAMP, EVAL_CLAMP);
 }
 
